@@ -1,3 +1,4 @@
+import { releaseEffect } from './castArt';
 import {
   advanceFlight, escapedSky, boltVelocity, launchVelocity, minionLaunch,
   traceMinionShot, traceShot, findUnitContact, MAX_FLIGHT_FRAMES,
@@ -1569,6 +1570,14 @@ export class MatchEngine {
       'info'
     );
 
+    if (cfg.archetype.startsWith('projectile')) {
+      const origin = computeSpellOrigin(w.x, w.y, angleRad, altExtend, (x, y) => this.terrain.isSolid(x, y));
+      this.visualEffects.push(releaseEffect(origin.x, origin.y, ELEMENT_VFX[cfg.element].mid,
+        charged ? power : 55, this.frameCounter));
+    } else if (cfg.archetype.startsWith('targeted') && cfg.archetype !== 'targeted-teleport') {
+      this.visualEffects.push(releaseEffect(targetX, targetY, accent, 75, this.frameCounter));
+    }
+
     const finishInstantCast = () => {
       if (!cfg.freeAction) {
         this.endTurn();
@@ -2253,6 +2262,10 @@ export class MatchEngine {
     const ab = m.abilities.find((a) => a.id === abilityId);
     if (!ab || !isMinionAbilityUnlocked(ab, owner)) return false;
 
+    if (ab.kind === 'bolt' || ab.kind === 'projectile') {
+      const start = minionLaunch(m, angleRad, power);
+      this.visualEffects.push(releaseEffect(start.x, start.y, ELEMENT_VFX[ab.element].mid, power, this.frameCounter));
+    }
     m.actedThisTurn = true;
     this.addLog(`${m.name} used ${ab.name}!`, 'info');
 
@@ -5244,6 +5257,7 @@ export class MatchEngine {
     // Primary expanding shockwave
     this.visualEffects.push({
       kind: 'shockwave',
+      element,
       x,
       y,
       radius: rad * 1.45,
@@ -5570,7 +5584,9 @@ export class MatchEngine {
         lichForm: w.lichForm,
         flying: w.flying || w.shiningPowerActive,
         walking: Math.abs(w.vx) > 0.25 && w.grounded,
-        casting: isCurrent && aim.isCharging,
+        battle: true,
+        casting: isCurrent && aim.isCharging && this.phase === 'aiming',
+        castAngle: aim.angleRad,
         hitFlash: w.hitFlashFrames > 0 && w.hitFlashFrames % 2 === 0,
         chargeColor: isCurrent && aim.isCharging ? chargeCol : undefined,
         timeSec,
@@ -5630,7 +5646,7 @@ export class MatchEngine {
         origin,
         paths,
         summons: cfg?.archetype === 'minion' ? this.summonPositions(activeWiz, cfg.spell, aim.targetX, aim.targetY) : [],
-        tint: cfg ? ELEMENT_VFX[cfg.element].mid : '#ffd447',
+        tint: ability ? ELEMENT_VFX[ability.element].mid : cfg ? ELEMENT_VFX[cfg.element].mid : '#ffd447',
         blastRadius: cfg?.blastRadius ?? 36,
         targetValidation,
         timeSec,

@@ -1,3 +1,4 @@
+import { castSeal, impactArt, portalArt } from './castArt';
 import type {
   DamageElement,
   HazardEntity,
@@ -590,7 +591,12 @@ export function drawVisualEffects(ctx: CanvasRenderingContext2D, effects: Visual
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
 
-    if (fx.kind === 'shockwave') {
+    if (fx.kind === 'release') {
+      castSeal(ctx, fx.x, fx.y, fx.color, fx.seed / 60, fx.radius, progress);
+    } else if (fx.kind === 'portal-flash') {
+      portalArt(ctx, fx);
+    } else if (fx.kind === 'shockwave') {
+      if (fx.element) impactArt(ctx, fx, fx.element);
       const curR = Math.max(8, fx.radius * (0.25 + progress * 0.95));
       // White-hot fireball core bloom on early frames
       if (alpha > 0.28) {
@@ -689,7 +695,7 @@ export function drawVisualEffects(ctx: CanvasRenderingContext2D, effects: Visual
       ctx.beginPath();
       pts.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
       ctx.stroke();
-    } else if (fx.kind === 'portal-flash' || fx.kind === 'nova') {
+    } else if (fx.kind === 'nova') {
       const r = fx.radius * (0.3 + progress * 0.85);
       ctx.globalAlpha = alpha * 0.85;
       ctx.strokeStyle = fx.color;
@@ -2206,6 +2212,18 @@ export function drawLiquidPlane(
   }
   ctx.stroke();
 
+  // Broken reflections drift in two bands under the exact physical waterline.
+  ctx.lineWidth = 1.5;
+  for (let i = 0; i < 2; i++) {
+    ctx.globalAlpha = 0.46 - i * 0.16;
+    ctx.beginPath();
+    for (let x = -240; x <= worldW + 280; x += 12) {
+      const y = waterY + 7 + i * 6 + 2.6 * Math.sin(x * 0.024 - wavePhase * 0.68 + i) + 1.8 * Math.cos(x * 0.064 + wavePhase);
+      if (Math.sin(x * 0.028 + wavePhase * 0.5 + i) > 0) ctx.lineTo(x, y);
+      else ctx.moveTo(x, y);
+    }
+    ctx.stroke();
+  }
   // Animated surface shimmer / bubbles
   ctx.globalAlpha = 0.35;
   ctx.fillStyle = '#ffffff';
@@ -2230,10 +2248,10 @@ export function drawWizardOverheadHud(
   isCurrent: boolean
 ): void {
   ctx.save();
-  const barW = 54;
+  const barW = 56;
   const barH = 6;
   const bx = w.x - barW / 2;
-  const by = w.y - (shelter ? shelter.height / 2 + 28 : 44);
+  const by = w.y - (shelter ? shelter.height / 2 + 28 : 50);
   const hpPct = Math.max(0, Math.min(1, w.hp / Math.max(1, w.maxHp)));
 
   // Ink-outlined HP bar
@@ -2243,6 +2261,27 @@ export function drawWizardOverheadHud(
   ctx.fillRect(bx, by, barW, barH);
   ctx.fillStyle = hpPct > 0.5 ? '#22c55e' : hpPct > 0.25 ? '#facc15' : '#ef4444';
   ctx.fillRect(bx, by, barW * hpPct, barH);
+
+  ctx.fillStyle = '#ffffff65';
+  ctx.fillRect(bx, by, barW * hpPct, 1.6);
+  ctx.fillStyle = '#00000044';
+  ctx.fillRect(bx, by + barH - 1.5, barW * hpPct, 1.5);
+  for (let i = 1; i < 5; i++) ctx.fillRect(bx + i * barW / 5, by, 1, barH);
+  if (isCurrent) {
+    ctx.fillStyle = '#ffe27b';
+    ctx.strokeStyle = '#392035';
+    ctx.lineWidth = 1.5;
+    for (const side of [-1, 1]) {
+      const end = w.x + side * (barW / 2 + 3);
+      ctx.beginPath();
+      ctx.moveTo(end, by + 3);
+      ctx.lineTo(end + 5 * side, by - 1);
+      ctx.lineTo(end + 5 * side, by + 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
 
   // Cyan shield overlay along top strip
   if (w.shield > 0) {
@@ -2261,19 +2300,20 @@ export function drawWizardOverheadHud(
   }
 
   // Crisp outlined nameplate + HP text above bar
-  const label = shelter ? `${w.name} (${w.hp}+${shelter.hp})` : `${w.name} (${w.hp})`;
+  const label = w.name + '  ' + w.hp + (shelter ? '+' + shelter.hp : '') + (w.shield > 0 ? ' +' + w.shield : '');
   ctx.font = 'bold 12px sans-serif';
   ctx.textAlign = 'center';
   ctx.lineWidth = 3.2;
   ctx.strokeStyle = '#090b16';
-  ctx.strokeText(label, w.x, by - 5);
+  ctx.lineJoin = 'round';
+  ctx.strokeText(label, w.x, by - 5, 175);
   ctx.fillStyle = isCurrent ? '#ffd447' : '#f8fafc';
-  ctx.fillText(label, w.x, by - 5);
+  ctx.fillText(label, w.x, by - 5, 175);
   if (w.inWater) {
     ctx.font = 'bold 10px sans-serif';
-    ctx.strokeText('GATE', w.x, by + 17);
+    ctx.strokeText('IN WATER', w.x, by + 17);
     ctx.fillStyle = '#a5f3fc';
-    ctx.fillText('GATE', w.x, by + 17);
+    ctx.fillText('IN WATER', w.x, by + 17);
   }
 
   ctx.restore();
@@ -2406,7 +2446,9 @@ export function drawAmbientWeather(
       ctx.save();
       ctx.translate(px, py);
       ctx.rotate(timeSec * 1.5 + i);
-      ctx.fillRect(-3, -1.5, 6, 3);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 3.5, 1.6, 0, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     } else {
       const px = (seedX * viewWidth) % viewWidth;
@@ -2572,6 +2614,8 @@ export function drawArcanistsAimOverlay(
   if (selectedMinion) {
     ctx.save();
     if (isCharging) {
+      const muzzle = selectedMinion.radius + 8;
+      castSeal(ctx, anchorX + Math.cos(angleRad) * muzzle, anchorY + Math.sin(angleRad) * muzzle, tint, timeSec, power / 100);
       const pct = Math.max(0.05, Math.min(1, power / 100));
       drawTaperedPowerWedge(ctx, anchorX, anchorY, angleRad, pct);
       drawPowerBadge(ctx, selectedMinion.x, selectedMinion.y + selectedMinion.radius + 16, power);
@@ -2753,15 +2797,15 @@ export function drawArcanistsAimOverlay(
       ctx.stroke();
     }
 
-    // Hold-LMB Tapered Power Wedge (classic Arcanists feel) + % pill BELOW wizard feet
     if (isCharging) {
+      castSeal(ctx, origin.x, origin.y, tint, timeSec, power / 100);
       const pct = Math.max(0.05, Math.min(1, power / 100));
       drawTaperedPowerWedge(ctx, anchorX, anchorY, angleRad, pct);
       drawPowerBadge(ctx, wizard.x, wizard.y + 30, power);
     }
 
     // Crisp gold directional compass arrow
-    drawCompassArrow(ctx, anchorX, anchorY, angleRad, 34, '#ffd447');
+    if (!isCharging) drawCompassArrow(ctx, anchorX, anchorY, angleRad, 34, '#ffd447');
 
     if (archetype === 'projectile-bomb') {
       drawStatusPill(ctx, wizard.x, wizard.y + (isCharging ? 48 : 30), `Fuse ${bombFuseSeconds}s`, '#fca5a5');
@@ -2805,11 +2849,11 @@ function drawTaperedPowerWedge(
   angle: number,
   pct: number
 ): void {
-  const startR = 26;
+  const startR = 32;
   const maxLen = 70;
   const curR = startR + maxLen * pct;
   const halfAngleStart = 0.08;
-  const halfAngleEnd = 0.08 + 0.16 * pct;
+  const halfAngleEnd = 0.08 + 0.08 * pct;
 
   ctx.save();
   // Faint background max-power track outline
@@ -2817,10 +2861,12 @@ function drawTaperedPowerWedge(
   ctx.lineWidth = 1.2;
   ctx.beginPath();
   ctx.moveTo(cx + Math.cos(angle - halfAngleStart) * startR, cy + Math.sin(angle - halfAngleStart) * startR);
-  ctx.lineTo(cx + Math.cos(angle - 0.24) * (startR + maxLen), cy + Math.sin(angle - 0.24) * (startR + maxLen));
-  ctx.arc(cx, cy, startR + maxLen, angle - 0.24, angle + 0.24);
+  ctx.lineTo(cx + Math.cos(angle - 0.16) * (startR + maxLen), cy + Math.sin(angle - 0.16) * (startR + maxLen));
+  ctx.arc(cx, cy, startR + maxLen, angle - 0.16, angle + 0.16);
   ctx.lineTo(cx + Math.cos(angle + halfAngleStart) * startR, cy + Math.sin(angle + halfAngleStart) * startR);
   ctx.closePath();
+  ctx.fillStyle = '#12112380';
+  ctx.fill();
   ctx.stroke();
 
   // Filled gradient wedge
@@ -2845,6 +2891,20 @@ function drawTaperedPowerWedge(
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+  ctx.strokeStyle = '#ffffffb3';
+  ctx.lineWidth = 1.4;
+  for (const portion of [0.25, 0.5, 0.75, 1]) {
+    const r = startR + portion * maxLen;
+    const h = r * (0.08 + 0.08 * portion);
+    ctx.beginPath();
+    ctx.moveTo(r - 1, -h + 1);
+    ctx.lineTo(r - 1, -h + 4);
+    ctx.moveTo(r - 1, h - 1);
+    ctx.lineTo(r - 1, h - 4);
+    ctx.stroke();
+  }
   ctx.restore();
 }
 

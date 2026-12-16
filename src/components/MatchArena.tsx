@@ -8,6 +8,7 @@ import {
   Flag,
   Flame,
   HelpCircle,
+  Hourglass,
   MessageSquare,
   RotateCcw,
   ScrollText,
@@ -27,6 +28,7 @@ import type {
   MatchUiSnapshot,
   SpectatorInfo,
   TurnActionPacket,
+  WizardEntity,
 } from '../types/match';
 import { MatchEngine, type AimOverlayState } from '../engine/matchEngine';
 import { soundEngine } from '../audio/soundEngine';
@@ -65,6 +67,20 @@ import {
 import { frameArena, updateCursorAim } from '../engine/arenaCamera';
 import { executeBotTurn } from '../engine/botAI';
 import { FamiliarSprite, SpellSigilIcon } from './Icons';
+import { DEFAULT_WIZARD_OUTFIT, drawWizardOutfit } from '../utils/outfitRenderer';
+
+function WizardMedallion({ wizard }: { wizard: WizardEntity }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const { outfit, color, lichForm } = wizard;
+  useEffect(() => {
+    const ctx = canvas.current?.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, 88, 88);
+    drawWizardOutfit(ctx, 42, 65, 1, outfit ?? { ...DEFAULT_WIZARD_OUTFIT, primaryColor: color },
+      { scale: 2.16, lichForm, battle: true });
+  }, [outfit, color, lichForm]);
+  return <canvas className="arena-portrait" ref={canvas} width={88} height={88} aria-hidden="true" />;
+}
 
 export interface MatchSyncBridge {
   sendSpectatorCatchup: (peerId: string, spectators: SpectatorInfo[]) => void;
@@ -1137,6 +1153,9 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     ? engineRef.current?.canWizardCastSpell(displayWizard, selectedCfg.spell.id) : null;
   const ability = selectedMinion?.abilities.find(a => a.id === snapshot?.selectedMinionAbilityId);
   const mode = selectedCfg?.archetype;
+  const shot = snapshot?.phase === 'resolving' ? engineRef.current?.projectiles[0] : undefined;
+  const castSpell = shot ? spellById.get(shot.spellId) : selectedCfg?.spell;
+  const castTint = castSpell && bookById.get(castSpell.bookId)?.accentColor;
   const hint = activeWizard?.inWater ? 'In water · Click open space above land to return'
     : selectedMinion
     ? selectedMinion.actedThisTurn ? 'Already acted · C to switch' : ability?.kind === 'projectile' ? 'Hold to charge' : 'Click to use'
@@ -1191,6 +1210,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                       : `${w.name}: ${w.hp}/${w.maxHp} HP`
                   }
                 >
+                  <WizardMedallion wizard={w} />
                   <div className="arena-wiz-name">
                     <span
                       style={{
@@ -1202,7 +1222,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                         flexShrink: 0,
                       }}
                     />
-                    <span>{w.name}</span>
+                    <span className="arena-hud-name">{w.name}</span>
                     {w.mountedName && (
                       <span className="arena-mount-tag">[{w.mountedName}]</span>
                     )}
@@ -1290,7 +1310,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                 className={`arena-timer-num ${snapshot.timeLeftSeconds <= 5 ? 'is-urgent' : ''}`}
                 title="Base Turn Seconds Remaining"
               >
-                {snapshot.timeLeftSeconds}s
+                <Hourglass size={15} aria-hidden="true" /> {snapshot.timeLeftSeconds}s
               </div>
             )}
             {settings.countdownSeconds > 0 && (
@@ -1604,7 +1624,9 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
             {snapshot.phase === 'resolving' ? (
               <div className="arena-context-pill">
                 <Sparkles size={12} color="#ffd447" />
-                <span>Resolving Spell...</span>
+                <strong className="arena-cast-name" style={{ color: castTint }}>
+                  {castSpell || shot ? `Casting ${castSpell?.name ?? shot?.name}` : 'Resolving effects'}
+                </strong>
               </div>
             ) : !canControlActive && snapshot.phase === 'aiming' && activeWizard ? (
               <div className="arena-context-pill">
@@ -1612,7 +1634,9 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
               </div>
             ) : canControlActive && snapshot.phase === 'aiming' ? (
                 <div className="arena-context-pill">
-                  <strong>{ability?.name ?? selectedCfg?.spell.name}</strong>
+                  <strong className="arena-cast-name" style={{ color: castTint }}>
+                    {ability?.name ?? selectedCfg?.spell.name}
+                  </strong>
                   <span>{hint}</span>
                   {!selectedMinion && selectedCfg?.freeAction && <span className="arena-free">Free action</span>}
                   {!selectedMinion && mode === 'projectile-bomb' && (
@@ -1781,7 +1805,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                       <SpellSigilIcon
                         spell={spell}
                         accentColor={book?.accentColor ?? '#8b5cf6'}
-                        size={25}
+                        size={29}
                       />
                       {keyLabel && <span className="arena-hotbar-key">{keyLabel}</span>}
                       {remCharges !== null && (
@@ -1791,7 +1815,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                         <span className="hotbar-cd-overlay">{cd}t</span>
                       ) : initWait > 0 ? (
                         <span className="hotbar-cd-overlay" style={{ fontSize: '0.62rem', color: '#93c5fd' }}>
-                          W{initWait}
+                          {initWait}t
                         </span>
                       ) : null}
                     </button>

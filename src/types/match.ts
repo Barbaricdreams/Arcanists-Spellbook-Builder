@@ -631,7 +631,8 @@ export interface ParticleEffect {
 }
 
 export interface VisualEffect {
-  kind: 'shockwave' | 'beam' | 'lightning' | 'portal-flash' | 'nova';
+  kind: 'shockwave' | 'beam' | 'lightning' | 'portal-flash' | 'nova' | 'release';
+  element?: DamageElement;
   x: number;
   y: number;
   x2?: number;

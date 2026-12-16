@@ -1,3 +1,4 @@
+import { drawOak, paintStrata } from './mapGenerators/landscape';
 import type { MapStyleId } from '../types/match';
 import { mulberry32, randRange } from './prng';
 import {
@@ -259,6 +260,30 @@ export class TerrainEngine {
     const { palette, mapStyle } = this;
     const scanStart = mapStyle === 'goblin-caves' ? 140 : 12;
 
+    if (['grassy-hills', 'elven-isles', 'kharazi-jungle', 'murky-swamp'].includes(mapStyle)) {
+      const rand = mulberry32(412);
+      for (let x = 8; x < this.width - 8; x += 3 + Math.floor(rand() * 10)) {
+        const y = this.findGroundY(x, 0);
+        if (y === null || y >= this.initialWaterY || !this.isSolid(x + 3, y + 5)) continue;
+        const h = 3 + rand() * 7;
+        ctx.fillStyle = rand() > 0.55 ? '#9fce42' : '#4e992d';
+        ctx.beginPath();
+        ctx.moveTo(x - 3, y + 3);
+        ctx.lineTo(x - 5, y - h * 0.6);
+        ctx.lineTo(x, y - 1);
+        ctx.lineTo(x + 1, y - h);
+        ctx.lineTo(x + 3, y);
+        ctx.lineTo(x + 7, y - h * 0.65);
+        ctx.lineTo(x + 4, y + 4);
+        ctx.fill();
+        if (rand() < 0.17) {
+          ctx.fillStyle = rand() > 0.5 ? '#ffe463' : '#fff8d6';
+          ctx.beginPath();
+          ctx.arc(x + 1, y - h + 1, 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
     for (const lm of landmarks) {
       const groundY = this.findGroundY(lm.x, scanStart);
       if (groundY === null || groundY >= this.initialWaterY - 12) continue;
@@ -444,44 +469,7 @@ export class TerrainEngine {
           ctx.stroke();
         }
       } else if (lm.kind === 'tree') {
-        const th = Math.max(28, lm.h);
-        // Trunk with flared roots & bark shading
-        ctx.fillStyle = '#5c3619';
-        ctx.strokeStyle = palette.outlineColor;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(gx - 8, gy + 1);
-        ctx.quadraticCurveTo(gx - 4, gy - th * 0.35, gx - 3.5, gy - th * 0.68);
-        ctx.lineTo(gx + 3.5, gy - th * 0.68);
-        ctx.quadraticCurveTo(gx + 4, gy - th * 0.35, gx + 8, gy + 1);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-
-        const cy = gy - th * 0.82;
-        ctx.fillStyle = '#1b4717';
-        ctx.beginPath();
-        ctx.arc(gx - 14, cy + 5, 13, 0, Math.PI * 2);
-        ctx.arc(gx + 14, cy + 5, 13, 0, Math.PI * 2);
-        ctx.arc(gx, cy + 8, 15, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = palette.crustColor;
-        ctx.beginPath();
-        ctx.arc(gx - 11, cy, 13, 0, Math.PI * 2);
-        ctx.arc(gx + 11, cy, 13, 0, Math.PI * 2);
-        ctx.arc(gx, cy - 8, 16, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = '#86efac';
-        ctx.globalAlpha = 0.48;
-        ctx.beginPath();
-        ctx.arc(gx - 4, cy - 11, 8, 0, Math.PI * 2);
-        ctx.arc(gx + 7, cy - 5, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
+        drawOak(ctx, gx, gy, lm.h, mapStyle === 'murky-swamp');
       }
 
       ctx.restore();
@@ -536,6 +524,7 @@ export class TerrainEngine {
       if (pattern) {
         ctx.save();
         ctx.globalCompositeOperation = 'source-atop';
+        ctx.globalAlpha = this.mapStyle === 'arcane-crystals' ? 0.35 : 0.65;
         ctx.fillStyle = pattern;
         ctx.fillRect(0, 0, width, height);
         ctx.restore();
@@ -577,6 +566,7 @@ export class TerrainEngine {
     // 4. Sync solidMask from alpha channel, paint sculpted 3D surface crust, and snap scenery props to exact ground!
     if (ctx) {
       this.syncMaskAndPaintCrust();
+      paintStrata(ctx, this.mapStyle, palette, width, height, this.solidMask, seed);
       this.drawSceneryLandmarks(landmarks);
     }
   }

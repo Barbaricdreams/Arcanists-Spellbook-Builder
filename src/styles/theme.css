@@ -2283,6 +2283,8 @@ button {
    ========================================================================== */
 
 .arena-shell {
+  --arena-panel: linear-gradient(#43334a, #291e34 52%, #1a1428);
+  --arena-frame: 0 0 0 2px #1c1222, inset 0 1px #ffedaf59, inset 0 -2px #08051680, 0 4px 7px #0e081d70;
   position: fixed;
   inset: 0;
   background: #090b14;
@@ -2316,26 +2318,53 @@ button {
 
 .arena-wizards-strip {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-width: 48vw;
+  flex-direction: column;
+  gap: 7px;
+  max-width: min(224px, 42vw);
+  max-height: 38vh;
+  padding: 3px;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
+.arena-wizards-strip > * { flex-shrink: 0; }
+.arena-wizards-strip:has(> :nth-child(5)) .arena-wiz-card {
+  padding-block: 3px;
+  padding-left: 37px;
+}
+.arena-wizards-strip:has(> :nth-child(5)) .arena-portrait { width: 36px; height: 36px; }
 
 .arena-wiz-card {
-  background: linear-gradient(180deg, rgba(24, 28, 48, 0.94), rgba(11, 14, 26, 0.96));
-  border: 2px solid #49547d;
-  border-radius: 5px;
-  padding: 5px 9px;
-  min-width: 134px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.68);
+  position: relative;
+  min-width: 155px;
+  max-width: 238px;
+  padding: 6px 10px 7px 47px;
+  background: var(--arena-panel);
+  border: 2px solid #997248;
+  border-radius: 24px 6px 6px 24px;
+  box-shadow: var(--arena-frame);
 }
 
 .arena-wiz-card.is-turn {
-  border-color: var(--flame-gold);
-  background: linear-gradient(180deg, rgba(64, 20, 22, 0.94), rgba(28, 10, 14, 0.96));
-  box-shadow: 0 0 14px rgba(255, 212, 71, 0.55);
+  border-color: #ffdb79;
+  background: linear-gradient(#82353a, #501d31 57%, #321226);
+  box-shadow: var(--arena-frame), 0 0 13px #ffc45255;
 }
 
+.arena-portrait {
+  position: absolute;
+  left: -3px;
+  top: -2px;
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  background: radial-gradient(ellipse at bottom, #997645, #382439 72%);
+  border-radius: 50%;
+  border: 2px solid #bb9257;
+  box-shadow: 0 0 0 1px #1b1021, inset 0 0 6px #09051d;
+}
+
+.is-turn .arena-portrait { border-color: #ffe191; }
+.arena-hud-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .arena-wiz-card.is-dead {
   opacity: 0.45;
   filter: grayscale(0.8);
@@ -2353,7 +2382,7 @@ button {
 .arena-hp-track {
   position: relative;
   width: 100%;
-  height: 6px;
+  height: 8px;
   margin-top: 4px;
   background: rgba(8, 10, 20, 0.95);
   border: 1px solid #334155;
@@ -2363,6 +2392,7 @@ button {
 
 .arena-hp-fill {
   height: 100%;
+  box-shadow: inset 0 2px #ffffff40, inset 0 -2px #00000036;
   transition: width 160ms ease;
 }
 
@@ -2393,13 +2423,13 @@ button {
 .arena-clock-box {
   display: flex;
   align-items: center;
-  gap: 10px;
-  background: linear-gradient(180deg, rgba(22, 27, 48, 0.95), rgba(11, 14, 26, 0.96));
-  border: 2px solid #596799;
-  outline: 1.5px solid #090b14;
-  border-radius: 6px;
-  padding: 5px 14px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.72);
+  flex-wrap: wrap;
+  gap: 8px;
+  background: var(--arena-panel);
+  border: 2px solid #bb9257;
+  border-radius: 7px;
+  padding: 4px 11px;
+  box-shadow: var(--arena-frame);
 }
 
 .arena-turn-num {
@@ -2410,6 +2440,11 @@ button {
 }
 
 .arena-timer-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-inline: 1px solid #946940;
+  padding-inline: 8px;
   font-family: 'Cinzel', Georgia, serif;
   font-size: 1.15rem;
   font-weight: 800;
@@ -2608,6 +2643,13 @@ button {
   font-weight: 700;
 }
 
+.arena-context-pill .arena-cast-name {
+  font: bold 1.03rem/1.15 Georgia, serif;
+  text-shadow: 0 1px 2px #060315;
+  color: #ffe6ac;
+  filter: brightness(1.32);
+}
+
 .arena-context-pill strong {
   color: #ffe3a0;
 }
@@ -2623,9 +2665,9 @@ button {
   font-family: system-ui, sans-serif;
   align-items: center;
   gap: 8px;
-  background: rgba(14, 18, 34, 0.92);
-  border: 1.5px solid #596799;
-  border-radius: 999px;
+  background: var(--arena-panel);
+  border: 1px solid #c09b64;
+  border-radius: 6px;
   padding: 3px 12px;
   font-size: 0.72rem;
   color: #e2e8f0;
@@ -2775,7 +2817,8 @@ button {
   justify-content: center;
   gap: 3px;
   flex-wrap: wrap;
-  background: linear-gradient(180deg, #532039 0%, #2e1125 58%, #180f1e 100%);
+  background: repeating-linear-gradient(120deg, #ffffff04 0 2px, transparent 2px 5px),
+    linear-gradient(#7b3942, #481d32 25%, #37162b 77%, #220e1d);
   border: 2px solid #c59049;
   outline: 2px solid #090b14;
   border-radius: 7px;
@@ -2812,12 +2855,13 @@ button {
 
 .arena-hotbar-btn {
   position: relative;
-  width: clamp(34px, 3vw, 45px);
-  height: clamp(34px, 3vw, 45px);
+  width: clamp(35px, 3.3vw, 48px);
+  height: clamp(35px, 3.3vw, 48px);
   padding: 0;
   border-radius: 5px;
-  background: linear-gradient(180deg, #272f56 0%, #111529 100%);
-  border: 1.5px solid #7c88b8;
+  background: radial-gradient(#4d4159, #21182d 75%);
+  border: 1.5px solid #aa7548;
+  box-shadow: inset 0 0 0 2px #170f24, 0 1px 0 #c8936360;
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -2837,8 +2881,20 @@ button {
 }
 
 .arena-hotbar-btn.is-disabled {
-  opacity: 0.45;
-  filter: grayscale(0.75);
+  opacity: 0.86;
+  filter: saturate(0.55);
+}
+
+.arena-hotbar-btn.is-selected::before {
+  content: '';
+  position: absolute;
+  top: -7px;
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  background: #ffef9e;
+  border: 1px solid #906335;
+  box-shadow: 0 0 6px #ffe492;
 }
 
 .arena-hotbar-key {
@@ -2894,8 +2950,8 @@ button {
   position: absolute;
   right: 0;
   bottom: 0;
-  background: rgba(16, 19, 34, 0.94);
-  border: 2px solid #f59e0b;
+  background: var(--arena-panel);
+  border: 2px solid #b98950;
   outline: 2px solid #090b14;
   border-radius: 5px;
   padding: 3px;
@@ -3099,14 +3155,29 @@ button {
   }
 }
 
+.arena-top-controls .game-btn:not(.game-btn-primary, .game-btn-danger),
+.arena-hotbar-actions .game-btn {
+  background: var(--arena-panel);
+  color: #ffe6b1;
+  border-color: #af814b;
+  box-shadow: var(--arena-frame);
+}
+.arena-top-controls .game-btn:hover, .arena-hotbar-actions .game-btn:hover { filter: brightness(1.32); }
+
 @media (max-width: 1100px) {
   .arena-top-hud { flex-wrap: wrap; gap: 6px; }
+  .arena-wizards-strip { max-height: 26vh; }
   .arena-top-controls { flex-wrap: wrap; }
   .arena-minimap-canvas { width: 144px; height: auto; }
   .arena-spell-dock { min-width: 0; }
 }
 @media (max-width: 740px) {
-  .arena-minimap-frame { display: none; }
+  .arena-minimap-frame, .arena-portrait { display: none; }
+  .arena-wiz-card { padding: 3px 6px; min-width: 94px; border-radius: 6px; max-width: 46vw; }
+  .arena-wizards-strip { max-height: 92px; overflow-y: auto; }
+  .arena-wizards-strip:has(> :nth-child(5)) .arena-wiz-card { padding-left: 6px; }
+  .arena-clock-box { max-width: 46vw; }
+  .arena-crimson-hotbar { gap: 2px; padding-inline: 3px; }
   .arena-top-controls .game-btn { font-size: 0.67rem; padding: 4px; }
   .arena-context-pill { gap: 4px; border-radius: 8px; }
 }

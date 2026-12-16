@@ -136,6 +136,8 @@ export interface DrawOutfitOptions {
   flying?: boolean;
   walking?: boolean;
   casting?: boolean;
+  castAngle?: number;
+  battle?: boolean;
   hitFlash?: boolean;
   chargeColor?: string;
   timeSec?: number;
@@ -234,6 +236,19 @@ export function drawWizardOutfit(
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
+
+  if (opts.battle && outfit.robe !== 'plate') {
+    ctx.fillStyle = '#100d2b65';
+    ctx.beginPath();
+    ctx.moveTo(-8.5, 11);
+    ctx.lineTo(-4, 1);
+    ctx.lineTo(-3, 10);
+    ctx.lineTo(1, 5);
+    ctx.lineTo(3, 11);
+    ctx.fill();
+    ctx.fillStyle = accent;
+    ctx.fillRect(-8.5, 9.7, 17, 1.2);
+  }
 
   // Accent belt / stole
   ctx.fillStyle = accent;
@@ -352,7 +367,28 @@ export function drawWizardOutfit(
   ctx.strokeStyle = '#090b16';
   ctx.lineWidth = 2;
   ctx.fillStyle = secondary;
-  if (effectiveHat === 'pointed') {
+  if (effectiveHat === 'pointed' && opts.battle) {
+    ctx.beginPath();
+    ctx.moveTo(-13, -12);
+    ctx.quadraticCurveTo(-6, -15, -6, -21);
+    ctx.quadraticCurveTo(-6, -26, -12, -27);
+    ctx.quadraticCurveTo(0, -31, 5, -20);
+    ctx.quadraticCurveTo(7, -15, 12, -13);
+    ctx.quadraticCurveTo(0, -10, -13, -12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = primary;
+    ctx.beginPath();
+    ctx.moveTo(-7, -27);
+    ctx.quadraticCurveTo(2, -27, 4, -17);
+    ctx.lineTo(-1, -17);
+    ctx.quadraticCurveTo(0, -23, -7, -27);
+    ctx.fill();
+    ctx.fillStyle = accent;
+    ctx.fillRect(-6.5, -16.5, 13, 2);
+    ctx.fillStyle = '#fff8cc';
+    ctx.fillRect(2, -17.3, 2.5, 3.4);
+  } else if (effectiveHat === 'pointed') {
     ctx.beginPath();
     ctx.moveTo(-11, -12);
     ctx.lineTo(11, -12);
@@ -450,7 +486,9 @@ export function drawWizardOutfit(
   ctx.save();
   ctx.translate(10, 0);
   if (opts.casting) {
-    ctx.rotate(-0.45);
+    // In facing-local coordinates, turn the staff away from the wizard's face.
+    ctx.rotate(opts.castAngle === undefined ? 0.5 :
+      Math.min(1.55, Math.max(0.22, 1.12 + 0.68 * Math.asin(Math.sin(opts.castAngle)))));
   }
   ctx.strokeStyle = '#090b16';
   ctx.lineWidth = 2.4;

@@ -1,3 +1,4 @@
+import { drawCloudBank, drawValley } from './landscape';
 import type { MapStyleId } from '../../types/match';
 import { randRange } from '../prng';
 
@@ -148,11 +149,11 @@ export const MAP_PALETTES: Record<MapStyleId, MapPalette> = {
     scorchColor: '#302718',
   },
   'arcane-crystals': {
-    skyTop: '#090f2b',
-    skyBottom: '#784d9b',
+    skyTop: '#101b4c',
+    skyBottom: '#be80b8',
     fillMain: '#3a365f',
     fillDark: '#191531',
-    crustColor: '#a367f5',
+    crustColor: '#8f77e5',
     outlineColor: '#120a1f',
     liquidTop: '#7e22ce',
     liquidDeep: '#3b0764',
@@ -840,28 +841,7 @@ export function drawParallaxBackdrop(
       const cy = viewHeight * (0.13 + (c % 3) * 0.09);
       const scale = 0.85 + (c % 3) * 0.22;
 
-      // Soft shaded base puff
-      ctx.fillStyle = isVolcanic
-        ? 'rgba(120, 53, 35, 0.45)'
-        : isDaytime
-          ? 'rgba(186, 212, 238, 0.68)'
-          : 'rgba(148, 163, 184, 0.28)';
-      ctx.beginPath();
-      ctx.ellipse(cx + 38 * scale, cy + 12 * scale, 56 * scale, 16 * scale, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Sunlit billowing upper puffs
-      ctx.fillStyle = isVolcanic
-        ? 'rgba(180, 83, 45, 0.42)'
-        : isDaytime
-          ? 'rgba(255, 253, 245, 0.88)'
-          : 'rgba(226, 232, 240, 0.34)';
-      ctx.beginPath();
-      ctx.arc(cx + 8 * scale, cy + 3 * scale, 21 * scale, 0, Math.PI * 2);
-      ctx.arc(cx + 28 * scale, cy - 8 * scale, 28 * scale, 0, Math.PI * 2);
-      ctx.arc(cx + 52 * scale, cy - 5 * scale, 24 * scale, 0, Math.PI * 2);
-      ctx.arc(cx + 70 * scale, cy + 4 * scale, 18 * scale, 0, Math.PI * 2);
-      ctx.fill();
+      drawCloudBank(ctx, cx, cy, scale * 0.74, isVolcanic);
     }
   }
 
@@ -880,107 +860,6 @@ export function drawParallaxBackdrop(
     }
   }
 
-  if (mapStyle === 'arcane-crystals') {
-    const haze = ctx.createLinearGradient(0, viewHeight * 0.27, 0, viewHeight * 0.65);
-    haze.addColorStop(0, '#312858a3');
-    haze.addColorStop(1, '#292149');
-    for (let i = -1; i < viewWidth / 86 + 2; i++) {
-      const x = i * 86 - (camX * 0.06) % 86;
-      const y = viewHeight * 0.61;
-      const h = (0.11 + Math.sin(i * 22.78) * 0.08 + Math.cos(i * 0.73) * 0.06) * viewHeight;
-      const lean = Math.sin(i * 5) * 36;
-      ctx.fillStyle = haze;
-      ctx.beginPath();
-      ctx.moveTo(x - 66, y + 64);
-      ctx.lineTo(x - 31 + lean, y - h + 42);
-      ctx.lineTo(x + lean, y - h);
-      ctx.lineTo(x + 24 + lean, y - h + 32);
-      ctx.lineTo(x + 72, y + 64);
-      ctx.fill();
-      ctx.fillStyle = '#bfa6ff1a';
-      ctx.beginPath();
-      ctx.moveTo(x + lean, y - h);
-      ctx.lineTo(x - 31 + lean, y - h + 42);
-      ctx.lineTo(x - 45, y + 18);
-      ctx.fill();
-    }
-  }
-
-  // 2. Far parallax ridge (0.10x) — soft aerial perspective hue on daytime maps
-  ctx.fillStyle = isDaytime ? 'rgba(43, 94, 140, 0.46)' : 'rgba(8, 10, 22, 0.36)';
-  ctx.beginPath();
-  ctx.moveTo(0, viewHeight);
-  const farOffset = camX * 0.1;
-  for (let sx = -40; sx <= viewWidth + 40; sx += 44) {
-    const worldSample = (sx + farOffset) * 0.007;
-    const h =
-      viewHeight * 0.57 +
-      Math.sin(worldSample) * 58 +
-      Math.cos(worldSample * 2.3) * 26;
-    ctx.lineTo(sx, h);
-  }
-  ctx.lineTo(viewWidth, viewHeight);
-  ctx.closePath();
-  ctx.fill();
-
-  // 3. Mid parallax ridges + distant landmarks (0.24x)
-  ctx.fillStyle = isDaytime ? 'rgba(34, 88, 92, 0.55)' : 'rgba(8, 10, 22, 0.5)';
-  ctx.beginPath();
-  ctx.moveTo(0, viewHeight);
-  const midOffset = camX * 0.24;
-  for (let sx = -40; sx <= viewWidth + 40; sx += 34) {
-    const worldSample = (sx + midOffset) * 0.013;
-    const ridge =
-      viewHeight * 0.71 +
-      Math.sin(worldSample + 1.3) * 40 +
-      Math.cos(worldSample * 1.9) * 24;
-    ctx.lineTo(sx, ridge);
-  }
-  ctx.lineTo(viewWidth, viewHeight);
-  ctx.closePath();
-  ctx.fill();
-
-  // Distant silhouettes (towers / spires / layered pines) on mid layer
-  ctx.fillStyle = isDaytime ? 'rgba(26, 70, 68, 0.48)' : 'rgba(8, 10, 22, 0.44)';
-  for (let i = 0; i < 7; i++) {
-    const sx =
-      (((i * 290 - midOffset) % (viewWidth + 240)) + viewWidth + 240) % (viewWidth + 240) - 120;
-    const sy = viewHeight * 0.72 + Math.sin((sx + midOffset) * 0.013 + 1.3) * 32;
-    if (mapStyle === 'dark-fortress' || mapStyle === 'ghostly-halls' || mapStyle === 'sky-castles') {
-      ctx.fillRect(sx - 12, sy - 58, 24, 65);
-      ctx.beginPath();
-      ctx.moveTo(sx - 15, sy - 58);
-      ctx.lineTo(sx, sy - 86);
-      ctx.lineTo(sx + 15, sy - 58);
-      ctx.closePath();
-      ctx.fill();
-    } else if (mapStyle === 'arcane-crystals' || mapStyle === 'alien-world') {
-      ctx.beginPath();
-      ctx.moveTo(sx - 10, sy + 10);
-      ctx.lineTo(sx, sy - 64);
-      ctx.lineTo(sx + 12, sy + 10);
-      ctx.closePath();
-      ctx.fill();
-    } else {
-      // Tiered distant fantasy pine/tree silhouette
-      ctx.beginPath();
-      ctx.moveTo(sx - 13, sy + 8);
-      ctx.lineTo(sx, sy - 22);
-      ctx.lineTo(sx + 13, sy + 8);
-      ctx.moveTo(sx - 10, sy - 8);
-      ctx.lineTo(sx, sy - 38);
-      ctx.lineTo(sx + 10, sy - 8);
-      ctx.closePath();
-      ctx.fill();
-    }
-  }
-
-  // 4. Soft atmospheric horizon mist
-  const mist = ctx.createLinearGradient(0, viewHeight * 0.66, 0, viewHeight);
-  mist.addColorStop(0, 'rgba(0,0,0,0)');
-  mist.addColorStop(1, isDaytime ? 'rgba(205, 232, 249, 0.35)' : `${palette.skyBottom}55`);
-  ctx.fillStyle = mist;
-  ctx.fillRect(0, viewHeight * 0.66, viewWidth, viewHeight * 0.34);
-
+  drawValley(ctx, mapStyle, palette, isNightOrCosmic, isVolcanic, viewWidth, viewHeight, camX, camY);
   ctx.restore();
 }
