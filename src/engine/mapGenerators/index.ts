@@ -43,32 +43,32 @@ export interface MapGeometrySpec {
 
 export const MAP_PALETTES: Record<MapStyleId, MapPalette> = {
   'grassy-hills': {
-    skyTop: '#19263b',
-    skyBottom: '#39526c',
-    fillMain: '#695730',
-    fillDark: '#4d3e21',
-    crustColor: '#569632',
-    outlineColor: '#1a1d11',
-    liquidTop: '#1d75c4',
-    liquidDeep: '#0a3361',
-    scorchColor: '#2c2212',
+    skyTop: '#1b5eb5',
+    skyBottom: '#82cdf7',
+    fillMain: '#7a542f',
+    fillDark: '#4d3218',
+    crustColor: '#48b832',
+    outlineColor: '#151c0e',
+    liquidTop: '#1d82d4',
+    liquidDeep: '#093973',
+    scorchColor: '#261a0e',
   },
   'giants-mountains': {
     skyTop: '#1f0b0b',
-    skyBottom: '#571b13',
-    fillMain: '#42312e',
-    fillDark: '#291d1b',
-    crustColor: '#b91c1c',
+    skyBottom: '#692116',
+    fillMain: '#473330',
+    fillDark: '#291c1a',
+    crustColor: '#dc2626',
     outlineColor: '#140908',
     liquidTop: '#f97316',
     liquidDeep: '#991b1b',
     scorchColor: '#140c0b',
   },
   'elven-isles': {
-    skyTop: '#132a36',
-    skyBottom: '#346968',
-    fillMain: '#635333',
-    fillDark: '#473a21',
+    skyTop: '#0e5c72',
+    skyBottom: '#5be2cf',
+    fillMain: '#6e5834',
+    fillDark: '#483920',
     crustColor: '#22c55e',
     outlineColor: '#101d12',
     liquidTop: '#06b6d4',
@@ -87,8 +87,8 @@ export const MAP_PALETTES: Record<MapStyleId, MapPalette> = {
     scorchColor: '#211810',
   },
   'murky-swamp': {
-    skyTop: '#111d17',
-    skyBottom: '#294232',
+    skyTop: '#13241c',
+    skyBottom: '#355742',
     fillMain: '#474f38',
     fillDark: '#2f3624',
     crustColor: '#65a30d',
@@ -99,7 +99,7 @@ export const MAP_PALETTES: Record<MapStyleId, MapPalette> = {
   },
   graveyard: {
     skyTop: '#121721',
-    skyBottom: '#2a3342',
+    skyBottom: '#2d3748',
     fillMain: '#4d535e',
     fillDark: '#31363f',
     crustColor: '#576850',
@@ -109,22 +109,22 @@ export const MAP_PALETTES: Record<MapStyleId, MapPalette> = {
     scorchColor: '#1e2126',
   },
   'sky-castles': {
-    skyTop: '#1b3154',
-    skyBottom: '#4e79a8',
-    fillMain: '#7d7a8c',
-    fillDark: '#575463',
-    crustColor: '#e2e8f0',
+    skyTop: '#1c4ec4',
+    skyBottom: '#8cc5fc',
+    fillMain: '#848096',
+    fillDark: '#575366',
+    crustColor: '#f1f5f9',
     outlineColor: '#1b2030',
     liquidTop: '#2589d8',
     liquidDeep: '#0d3f73',
     scorchColor: '#363542',
   },
   'mos-le-harmless': {
-    skyTop: '#112a38',
-    skyBottom: '#2b6778',
-    fillMain: '#7d6840',
-    fillDark: '#59482a',
-    crustColor: '#4da33b',
+    skyTop: '#124e73',
+    skyBottom: '#5cc4e8',
+    fillMain: '#8c7044',
+    fillDark: '#5c4829',
+    crustColor: '#48ad38',
     outlineColor: '#181a12',
     liquidTop: '#0ea5e9',
     liquidDeep: '#075985',
@@ -132,7 +132,7 @@ export const MAP_PALETTES: Record<MapStyleId, MapPalette> = {
   },
   'arcane-crystals': {
     skyTop: '#120822',
-    skyBottom: '#2d134d',
+    skyBottom: '#35165c',
     fillMain: '#474252',
     fillDark: '#2e2a38',
     crustColor: '#9333ea',
@@ -142,11 +142,11 @@ export const MAP_PALETTES: Record<MapStyleId, MapPalette> = {
     scorchColor: '#1a1124',
   },
   'snowy-hills': {
-    skyTop: '#172940',
-    skyBottom: '#4e7294',
+    skyTop: '#1c4594',
+    skyBottom: '#92c7f7',
     fillMain: '#5b6c82',
     fillDark: '#3f4c5e',
-    crustColor: '#e0f2fe',
+    crustColor: '#f0f9ff',
     outlineColor: '#111c29',
     liquidTop: '#0284c7',
     liquidDeep: '#0c4a6e',
@@ -546,76 +546,245 @@ export function drawParallaxBackdrop(
   camY: number,
   timeSec: number
 ): void {
-  const skyGrad = ctx.createLinearGradient(0, 0, 0, viewHeight);
-  skyGrad.addColorStop(0, palette.skyTop);
-  skyGrad.addColorStop(1, palette.skyBottom);
-  ctx.fillStyle = skyGrad;
-  ctx.fillRect(0, 0, viewWidth, viewHeight);
+  const isDaytime =
+    mapStyle === 'grassy-hills' ||
+    mapStyle === 'sky-castles' ||
+    mapStyle === 'elven-isles' ||
+    mapStyle === 'mos-le-harmless' ||
+    mapStyle === 'snowy-hills';
 
-  // Cosmic stars & drifting celestial orb for night/space/gothic skies
-  const isNight =
+  const isNightOrCosmic =
     mapStyle === 'space-nexus' ||
     mapStyle === 'cosmos-void' ||
     mapStyle === 'alien-world' ||
     mapStyle === 'arcane-crystals' ||
     mapStyle === 'dark-fortress' ||
     mapStyle === 'graveyard' ||
-    mapStyle === 'ghostly-halls';
+    mapStyle === 'ghostly-halls' ||
+    mapStyle === 'ocean-floor';
 
-  if (isNight) {
-    ctx.save();
-    for (let i = 0; i < 48; i++) {
+  const isVolcanic =
+    mapStyle === 'giants-mountains' || mapStyle === 'volcano' || mapStyle === 'dark-fortress';
+
+  // 1. Rich 3-stop atmospheric sky gradient
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, viewHeight);
+  skyGrad.addColorStop(0, palette.skyTop);
+  skyGrad.addColorStop(0.68, palette.skyBottom);
+  skyGrad.addColorStop(1, isDaytime ? '#cde8f9' : isNightOrCosmic ? palette.outlineColor : palette.skyBottom);
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, viewWidth, viewHeight);
+
+  ctx.save();
+
+  if (isNightOrCosmic) {
+    // Soft cosmic nebula clouds
+    const nebGrad = ctx.createRadialGradient(
+      viewWidth * 0.35 - camX * 0.03,
+      viewHeight * 0.32,
+      20,
+      viewWidth * 0.35 - camX * 0.03,
+      viewHeight * 0.32,
+      viewWidth * 0.45
+    );
+    nebGrad.addColorStop(0, `${palette.crustColor}28`);
+    nebGrad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = nebGrad;
+    ctx.fillRect(0, 0, viewWidth, viewHeight);
+
+    // Twinkling star field
+    for (let i = 0; i < 72; i++) {
       const seedX = ((i * 293 + 47) % 1000) / 1000;
       const seedY = ((i * 541 + 91) % 1000) / 1000;
-      const px = ((seedX * viewWidth - camX * 0.06) % viewWidth + viewWidth) % viewWidth;
-      const py = seedY * viewHeight * 0.72;
-      const pulse = 0.35 + 0.5 * Math.abs(Math.sin(timeSec * 1.4 + i));
-      ctx.fillStyle = `rgba(226, 232, 240, ${pulse.toFixed(2)})`;
-      ctx.fillRect(px, py, i % 5 === 0 ? 2.5 : 1.5, i % 5 === 0 ? 2.5 : 1.5);
+      const px = ((seedX * viewWidth - camX * 0.05) % viewWidth + viewWidth) % viewWidth;
+      const py = seedY * viewHeight * 0.74;
+      const pulse = 0.28 + 0.62 * Math.abs(Math.sin(timeSec * 1.6 + i * 0.7));
+      ctx.fillStyle = i % 7 === 0 ? palette.crustColor : `rgba(226, 232, 240, ${pulse.toFixed(2)})`;
+      const sz = i % 9 === 0 ? 2.6 : 1.5;
+      ctx.fillRect(px, py, sz, sz);
     }
-    // Moon / Planet
+
+    // Glowing Cratered Moon / Ringed Planet
     const moonX = viewWidth * 0.78 - camX * 0.04;
-    const moonY = viewHeight * 0.2 - camY * 0.02;
-    ctx.fillStyle = mapStyle === 'dark-fortress' ? 'rgba(248, 113, 113, 0.22)' : 'rgba(226, 232, 240, 0.16)';
+    const moonY = viewHeight * 0.21 - camY * 0.02;
+    const halo = ctx.createRadialGradient(moonX, moonY, 18, moonX, moonY, 108);
+    halo.addColorStop(0, isVolcanic ? 'rgba(248, 113, 113, 0.38)' : 'rgba(226, 232, 240, 0.32)');
+    halo.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = halo;
     ctx.beginPath();
-    ctx.arc(moonX, moonY, 48, 0, Math.PI * 2);
+    ctx.arc(moonX, moonY, 108, 0, Math.PI * 2);
     ctx.fill();
-    ctx.restore();
+
+    const bodyGrad = ctx.createRadialGradient(moonX - 14, moonY - 14, 6, moonX, moonY, 44);
+    bodyGrad.addColorStop(0, isVolcanic ? '#fca5a5' : '#f8fafc');
+    bodyGrad.addColorStop(1, isVolcanic ? '#991b1b' : '#94a3b8');
+    ctx.fillStyle = bodyGrad;
+    ctx.beginPath();
+    ctx.arc(moonX, moonY, 44, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Moon surface craters
+    ctx.fillStyle = isVolcanic ? 'rgba(127, 29, 29, 0.32)' : 'rgba(100, 116, 139, 0.25)';
+    ctx.beginPath();
+    ctx.arc(moonX - 14, moonY - 8, 9, 0, Math.PI * 2);
+    ctx.arc(moonX + 12, moonY + 10, 11, 0, Math.PI * 2);
+    ctx.arc(moonX + 4, moonY - 18, 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (mapStyle === 'space-nexus' || mapStyle === 'cosmos-void' || mapStyle === 'alien-world') {
+      ctx.strokeStyle = `${palette.crustColor}88`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.ellipse(moonX, moonY, 74, 14, -0.25, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  } else {
+    // Warm sunlit orb + soft golden rays + painterly shaded clouds
+    const sunX = viewWidth * 0.74 - camX * 0.03;
+    const sunY = viewHeight * 0.2 - camY * 0.02;
+    const sunHalo = ctx.createRadialGradient(sunX, sunY, 12, sunX, sunY, 175);
+    sunHalo.addColorStop(0, isVolcanic ? 'rgba(251, 146, 60, 0.65)' : 'rgba(255, 248, 196, 0.72)');
+    sunHalo.addColorStop(0.45, isVolcanic ? 'rgba(234, 88, 12, 0.2)' : 'rgba(254, 240, 138, 0.25)');
+    sunHalo.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = sunHalo;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, 175, 0, Math.PI * 2);
+    ctx.fill();
+
+    const sunDisc = ctx.createRadialGradient(sunX - 6, sunY - 6, 4, sunX, sunY, 34);
+    sunDisc.addColorStop(0, '#ffffff');
+    sunDisc.addColorStop(0.65, isVolcanic ? '#fb923c' : '#fde047');
+    sunDisc.addColorStop(1, isVolcanic ? '#ea580c' : '#facc15');
+    ctx.fillStyle = sunDisc;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, 34, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Painterly multi-puff sunlit clouds with warm tops & shaded undersides
+    for (let c = 0; c < 6; c++) {
+      const cx =
+        (((c * 310 + timeSec * (5 + (c % 3) * 1.8) - camX * 0.08) % (viewWidth + 320)) +
+          viewWidth +
+          320) %
+          (viewWidth + 320) -
+        160;
+      const cy = viewHeight * (0.13 + (c % 3) * 0.09);
+      const scale = 0.85 + (c % 3) * 0.22;
+
+      // Soft shaded base puff
+      ctx.fillStyle = isVolcanic
+        ? 'rgba(120, 53, 35, 0.45)'
+        : isDaytime
+          ? 'rgba(186, 212, 238, 0.68)'
+          : 'rgba(148, 163, 184, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(cx + 38 * scale, cy + 12 * scale, 56 * scale, 16 * scale, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Sunlit billowing upper puffs
+      ctx.fillStyle = isVolcanic
+        ? 'rgba(180, 83, 45, 0.42)'
+        : isDaytime
+          ? 'rgba(255, 253, 245, 0.88)'
+          : 'rgba(226, 232, 240, 0.34)';
+      ctx.beginPath();
+      ctx.arc(cx + 8 * scale, cy + 3 * scale, 21 * scale, 0, Math.PI * 2);
+      ctx.arc(cx + 28 * scale, cy - 8 * scale, 28 * scale, 0, Math.PI * 2);
+      ctx.arc(cx + 52 * scale, cy - 5 * scale, 24 * scale, 0, Math.PI * 2);
+      ctx.arc(cx + 70 * scale, cy + 4 * scale, 18 * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
-  // Far parallax mountain/ruin ridge (0.14x)
-  ctx.save();
-  ctx.fillStyle = 'rgba(10, 12, 22, 0.26)';
+  // Ocean Floor diagonal sunbeams
+  if (mapStyle === 'ocean-floor') {
+    ctx.fillStyle = 'rgba(45, 212, 191, 0.08)';
+    for (let r = 0; r < 5; r++) {
+      const rx = viewWidth * (0.1 + r * 0.22) - camX * 0.05;
+      ctx.beginPath();
+      ctx.moveTo(rx, 0);
+      ctx.lineTo(rx + 60, 0);
+      ctx.lineTo(rx + 180, viewHeight);
+      ctx.lineTo(rx + 40, viewHeight);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // 2. Far parallax ridge (0.10x) — soft aerial perspective hue on daytime maps
+  ctx.fillStyle = isDaytime ? 'rgba(43, 94, 140, 0.46)' : 'rgba(8, 10, 22, 0.36)';
   ctx.beginPath();
   ctx.moveTo(0, viewHeight);
-  const farOffset = camX * 0.14;
-  for (let sx = -40; sx <= viewWidth + 40; sx += 64) {
-    const worldSample = (sx + farOffset) * 0.008;
+  const farOffset = camX * 0.1;
+  for (let sx = -40; sx <= viewWidth + 40; sx += 44) {
+    const worldSample = (sx + farOffset) * 0.007;
     const h =
-      viewHeight * 0.64 +
-      Math.sin(worldSample) * 48 +
-      Math.cos(worldSample * 2.1) * 26;
+      viewHeight * 0.57 +
+      Math.sin(worldSample) * 58 +
+      Math.cos(worldSample * 2.3) * 26;
     ctx.lineTo(sx, h);
   }
   ctx.lineTo(viewWidth, viewHeight);
   ctx.closePath();
   ctx.fill();
 
-  // Mid parallax silhouettes (0.32x)
-  ctx.fillStyle = 'rgba(10, 12, 22, 0.36)';
+  // 3. Mid parallax ridges + distant landmarks (0.24x)
+  ctx.fillStyle = isDaytime ? 'rgba(34, 88, 92, 0.55)' : 'rgba(8, 10, 22, 0.5)';
   ctx.beginPath();
   ctx.moveTo(0, viewHeight);
-  const midOffset = camX * 0.32;
-  for (let sx = -40; sx <= viewWidth + 40; sx += 48) {
-    const worldSample = (sx + midOffset) * 0.014;
+  const midOffset = camX * 0.24;
+  for (let sx = -40; sx <= viewWidth + 40; sx += 34) {
+    const worldSample = (sx + midOffset) * 0.013;
     const ridge =
-      viewHeight * 0.74 +
-      Math.sin(worldSample + 1.3) * 36 +
-      Math.cos(worldSample * 1.7) * 22;
+      viewHeight * 0.71 +
+      Math.sin(worldSample + 1.3) * 40 +
+      Math.cos(worldSample * 1.9) * 24;
     ctx.lineTo(sx, ridge);
   }
   ctx.lineTo(viewWidth, viewHeight);
   ctx.closePath();
   ctx.fill();
+
+  // Distant silhouettes (towers / spires / layered pines) on mid layer
+  ctx.fillStyle = isDaytime ? 'rgba(26, 70, 68, 0.48)' : 'rgba(8, 10, 22, 0.44)';
+  for (let i = 0; i < 7; i++) {
+    const sx =
+      (((i * 290 - midOffset) % (viewWidth + 240)) + viewWidth + 240) % (viewWidth + 240) - 120;
+    const sy = viewHeight * 0.72 + Math.sin((sx + midOffset) * 0.013 + 1.3) * 32;
+    if (mapStyle === 'dark-fortress' || mapStyle === 'ghostly-halls' || mapStyle === 'sky-castles') {
+      ctx.fillRect(sx - 12, sy - 58, 24, 65);
+      ctx.beginPath();
+      ctx.moveTo(sx - 15, sy - 58);
+      ctx.lineTo(sx, sy - 86);
+      ctx.lineTo(sx + 15, sy - 58);
+      ctx.closePath();
+      ctx.fill();
+    } else if (mapStyle === 'arcane-crystals' || mapStyle === 'alien-world') {
+      ctx.beginPath();
+      ctx.moveTo(sx - 10, sy + 10);
+      ctx.lineTo(sx, sy - 64);
+      ctx.lineTo(sx + 12, sy + 10);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      // Tiered distant fantasy pine/tree silhouette
+      ctx.beginPath();
+      ctx.moveTo(sx - 13, sy + 8);
+      ctx.lineTo(sx, sy - 22);
+      ctx.lineTo(sx + 13, sy + 8);
+      ctx.moveTo(sx - 10, sy - 8);
+      ctx.lineTo(sx, sy - 38);
+      ctx.lineTo(sx + 10, sy - 8);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // 4. Soft atmospheric horizon mist
+  const mist = ctx.createLinearGradient(0, viewHeight * 0.66, 0, viewHeight);
+  mist.addColorStop(0, 'rgba(0,0,0,0)');
+  mist.addColorStop(1, isDaytime ? 'rgba(205, 232, 249, 0.35)' : `${palette.skyBottom}55`);
+  ctx.fillStyle = mist;
+  ctx.fillRect(0, viewHeight * 0.66, viewWidth, viewHeight * 0.34);
+
   ctx.restore();
 }

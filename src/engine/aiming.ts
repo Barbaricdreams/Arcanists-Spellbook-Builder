@@ -80,6 +80,10 @@ export function beginLeftClick(
     return 'mark-arrow';
   }
 
+  if (archetype === 'projectile-bolt') {
+    return 'cast-instant';
+  }
+
   if (archetype.startsWith('projectile-')) {
     state.mode = 'charging-power';
     state.isCharging = true;

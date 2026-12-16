@@ -8,6 +8,13 @@ export interface KeybindConfig {
   panRight: string;
 }
 
+export interface NetworkRelayConfig {
+  turnUrl: string;
+  turnUsername: string;
+  turnCredential: string;
+  arcaneCityServerUrl: string;
+}
+
 export interface UserSettings {
   muted: boolean;
   sfxVolume: number;
@@ -15,9 +22,17 @@ export interface UserSettings {
   screenShake: boolean;
   showTrajectory: boolean;
   keybinds: KeybindConfig;
+  network: NetworkRelayConfig;
 }
 
 const USER_SETTINGS_KEY = 'arcanists_user_settings_v1';
+
+export const DEFAULT_NETWORK_RELAY: NetworkRelayConfig = {
+  turnUrl: '',
+  turnUsername: '',
+  turnCredential: '',
+  arcaneCityServerUrl: '',
+};
 
 export const DEFAULT_KEYBINDS: KeybindConfig = {
   walkLeft: 'KeyZ',
@@ -25,8 +40,8 @@ export const DEFAULT_KEYBINDS: KeybindConfig = {
   highJump: 'Backspace',
   longJump: 'Enter',
   cycleUnit: 'KeyC',
-  panLeft: 'KeyQ',
-  panRight: 'KeyE',
+  panLeft: 'ArrowLeft',
+  panRight: 'ArrowRight',
 };
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -36,7 +51,20 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   screenShake: true,
   showTrajectory: true,
   keybinds: { ...DEFAULT_KEYBINDS },
+  network: { ...DEFAULT_NETWORK_RELAY },
 };
+
+export function buildIceServers(relay: NetworkRelayConfig): RTCIceServer[] {
+  const servers: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+  const turnUrl = relay.turnUrl.trim();
+  if (turnUrl) {
+    const entry: RTCIceServer = { urls: turnUrl };
+    if (relay.turnUsername.trim()) entry.username = relay.turnUsername.trim();
+    if (relay.turnCredential) entry.credential = relay.turnCredential;
+    servers.push(entry);
+  }
+  return servers;
+}
 
 export function loadUserSettings(): UserSettings {
   try {
@@ -44,6 +72,7 @@ export function loadUserSettings(): UserSettings {
       return {
         ...DEFAULT_USER_SETTINGS,
         keybinds: { ...DEFAULT_KEYBINDS },
+        network: { ...DEFAULT_NETWORK_RELAY },
       };
     }
     const raw = window.localStorage.getItem(USER_SETTINGS_KEY);
@@ -51,6 +80,7 @@ export function loadUserSettings(): UserSettings {
       return {
         ...DEFAULT_USER_SETTINGS,
         keybinds: { ...DEFAULT_KEYBINDS },
+        network: { ...DEFAULT_NETWORK_RELAY },
       };
     }
     const parsed = JSON.parse(raw) as Partial<UserSettings>;
@@ -61,11 +91,16 @@ export function loadUserSettings(): UserSettings {
         ...DEFAULT_KEYBINDS,
         ...(parsed.keybinds ?? {}),
       },
+      network: {
+        ...DEFAULT_NETWORK_RELAY,
+        ...(parsed.network ?? {}),
+      },
     };
   } catch {
     return {
       ...DEFAULT_USER_SETTINGS,
       keybinds: { ...DEFAULT_KEYBINDS },
+      network: { ...DEFAULT_NETWORK_RELAY },
     };
   }
 }
@@ -79,6 +114,10 @@ export function saveUserSettings(settings: UserSettings): UserSettings {
     keybinds: {
       ...DEFAULT_KEYBINDS,
       ...settings.keybinds,
+    },
+    network: {
+      ...DEFAULT_NETWORK_RELAY,
+      ...settings.network,
     },
   };
   try {

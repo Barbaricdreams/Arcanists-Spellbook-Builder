@@ -468,6 +468,25 @@ export interface ParticleEffect {
   alpha: number;
   life: number;
   maxLife: number;
+  kind?: 'spark' | 'smoke' | 'shard' | 'star' | 'droplet' | 'snowflake' | 'wisp' | 'leaf';
+  rotation?: number;
+  spin?: number;
+  gravity?: number;
+  additive?: boolean;
+}
+
+export interface VisualEffect {
+  kind: 'shockwave' | 'beam' | 'lightning' | 'portal-flash' | 'nova';
+  x: number;
+  y: number;
+  x2?: number;
+  y2?: number;
+  radius: number;
+  color: string;
+  secondaryColor?: string;
+  life: number;
+  maxLife: number;
+  seed: number;
 }
 
 export interface MatchLogEntry {
@@ -547,11 +566,13 @@ export type TurnActionPacket =
       targetY: number;
     }
   | { type: 'UPGRADE_FAMILIAR'; wizardId: string }
+  | { type: 'FLIP_FACING'; wizardId: string }
   | { type: 'END_TURN'; wizardId: string }
   | { type: 'SURRENDER'; wizardId: string };
 
 export interface LockstepFramePacket {
   seq: number;
+  originId?: string;
   turnNumber: number;
   frameTick: number;
   packet: TurnActionPacket;

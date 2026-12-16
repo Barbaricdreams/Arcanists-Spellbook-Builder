@@ -5,20 +5,24 @@ import {
   Bot,
   CheckCircle2,
   Download,
+  Eye,
   Film,
   Gamepad2,
   Globe,
   Play,
   Send,
   Settings,
+  Shield,
   Shirt,
   Swords,
   Trash2,
+  Trophy,
   Upload,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import type { Spell, Spellbook } from '../types/spells';
-import type { ChatMessage, WizardOutfit } from '../types/match';
+import type { ChatChannel, ChatMessage, WizardOutfit } from '../types/match';
 import { QUICK_TEMPLATES, type QuickMatchTemplate } from '../utils/matchStorage';
 import { drawWizardOutfit } from '../utils/outfitRenderer';
 import {
@@ -31,6 +35,15 @@ import {
   prestigeRank,
   type ProgressionState,
 } from '../utils/progression';
+import {
+  addFriend,
+  addIgnored,
+  removeFriend,
+  removeIgnored,
+  setClanTag,
+  type SocialRatingState,
+} from '../utils/socialAndRating';
+import type { PublicRoomListing } from '../network/arcaneCityClient';
 import {
   downloadReplayFile,
   parseReplay,
@@ -51,13 +64,18 @@ interface LobbyScreenProps {
   chatMessages: ChatMessage[];
   progression: ProgressionState;
   replayLibrary: ReplayLibraryItem[];
-  onSendChat: (text: string) => void;
+  socialState: SocialRatingState;
+  onUpdateSocial: (next: SocialRatingState) => void;
+  publicRooms?: PublicRoomListing[];
+  arcadeServerStatus?: 'offline' | 'connecting' | 'connected' | 'error';
+  onSendChat: (text: string, channel?: ChatChannel) => void;
   onEditSpellbook: () => void;
   onOpenCharacterCreation: () => void;
   onOpenSettings: () => void;
   onLaunchTemplate: (template: QuickMatchTemplate) => void;
-  onHostOnlineRoom: () => void;
+  onHostOnlineRoom: (mode?: 'unrated' | 'rated' | 'team-rated') => void;
   onJoinOnlineRoom: (roomCode: string) => void;
+  onSpectateOnlineRoom: (roomCode: string) => void;
   onWatchReplay: (file: ReplayFile) => void;
   onImportReplay: (file: ReplayFile) => void;
   onDeleteReplay: (id: string) => void;
@@ -75,6 +93,10 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   chatMessages,
   progression,
   replayLibrary,
+  socialState,
+  onUpdateSocial,
+  publicRooms = [],
+  arcadeServerStatus = 'offline',
   onSendChat,
   onEditSpellbook,
   onOpenCharacterCreation,
@@ -82,14 +104,19 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onLaunchTemplate,
   onHostOnlineRoom,
   onJoinOnlineRoom,
+  onSpectateOnlineRoom,
   onWatchReplay,
   onImportReplay,
   onDeleteReplay,
   onWarnToast,
 }) => {
-  const [leftTab, setLeftTab] = useState<'quests' | 'wands' | 'replays' | 'guide'>('quests');
+  const [leftTab, setLeftTab] = useState<'quests' | 'wands' | 'replays' | 'social' | 'guide'>('quests');
   const [roomInput, setRoomInput] = useState('');
   const [chatInput, setChatInput] = useState('');
+  const [chatFilter, setChatFilter] = useState<'all' | ChatChannel>('all');
+  const [friendInput, setFriendInput] = useState('');
+  const [ignoreInput, setIgnoreInput] = useState('');
+  const [clanInput, setClanInput] = useState(socialState.clanTag);
   const outfitCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const replayFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -133,19 +160,36 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
     });
   }, [wizardOutfit]);
 
+  const normalizeRoomCode = (raw: string): string => {
+    const cleaned = raw.trim().toUpperCase();
+    return cleaned.startsWith('ARC-') ? cleaned : `ARC-${cleaned}`;
+  };
+
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = roomInput.trim().toUpperCase();
-    if (!cleaned) return;
-    onJoinOnlineRoom(cleaned.startsWith('ARC-') ? cleaned : `ARC-${cleaned}`);
+    if (!roomInput.trim()) return;
+    onJoinOnlineRoom(normalizeRoomCode(roomInput));
+  };
+
+  const handleSpectateClick = () => {
+    if (!roomInput.trim()) {
+      onWarnToast?.('Enter a Room Code (ARC-...) to spectate.');
+      return;
+    }
+    onSpectateOnlineRoom(normalizeRoomCode(roomInput));
   };
 
   const handleChatSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!chatInput.trim()) return;
-    onSendChat(chatInput.trim());
+    const ch: ChatChannel = chatFilter === 'all' ? 'lobby' : chatFilter;
+    onSendChat(chatInput.trim(), ch);
     setChatInput('');
   };
+
+  const visibleMessages = chatMessages.filter(
+    (m) => chatFilter === 'all' || m.system || (m.channel ?? 'lobby') === chatFilter
+  );
 
   return (
     <div className="lobby-shell">
@@ -158,9 +202,10 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                 <WandsBundleIcon size={18} />
                 Lv {level}
                 {prestige > 0 && <span className="game-badge gold">P{prestige}</span>}
+                {socialState.clanTag && <span className="game-badge">[{socialState.clanTag}]</span>}
               </span>
-              <span className="game-badge gold">
-                {progression.totalWins}W / {progression.totalMatches}M
+              <span className="game-badge gold" title={`Peak ${socialState.peakRating} ELO`}>
+                {socialState.rating} ELO
               </span>
             </div>
 
@@ -168,7 +213,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               <div className="xp-bar-fill" style={{ width: `${levelPct}%` }} />
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.67rem', color: 'var(--text-secondary)' }}>
-              <span>{accuracyLabel(progression)}</span>
+              <span>{progression.totalWins}W/{progression.totalMatches}M · {accuracyLabel(progression)}</span>
               <span>Fav: {favBookName}</span>
             </div>
 
@@ -206,6 +251,13 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               onClick={() => setLeftTab('replays')}
             >
               Replays ({replayLibrary.length})
+            </button>
+            <button
+              type="button"
+              className={`lobby-tab-btn ${leftTab === 'social' ? 'is-active' : ''}`}
+              onClick={() => setLeftTab('social')}
+            >
+              Social
             </button>
             <button
               type="button"
@@ -399,6 +451,108 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               </div>
             )}
 
+            {leftTab === 'social' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    onUpdateSocial(setClanTag(socialState, clanInput));
+                  }}
+                  style={{ display: 'flex', gap: 4, alignItems: 'center' }}
+                >
+                  <Shield size={13} color="#7dd3fc" />
+                  <input
+                    type="text"
+                    className="text-input"
+                    placeholder="Clan Tag (6 chars)"
+                    maxLength={6}
+                    value={clanInput}
+                    onChange={(e) => setClanInput(e.target.value)}
+                    style={{ flex: 1, paddingBlock: 4, fontSize: '0.73rem', textTransform: 'uppercase' }}
+                  />
+                  <button type="submit" className="game-btn game-btn-sm">
+                    Set
+                  </button>
+                </form>
+
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--sky-blue-title)' }}>
+                  Friends ({socialState.friends.length})
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!friendInput.trim()) return;
+                    onUpdateSocial(addFriend(socialState, friendInput));
+                    setFriendInput('');
+                  }}
+                  style={{ display: 'flex', gap: 4 }}
+                >
+                  <input
+                    type="text"
+                    className="text-input"
+                    placeholder="Add friend name..."
+                    value={friendInput}
+                    onChange={(e) => setFriendInput(e.target.value)}
+                    style={{ flex: 1, paddingBlock: 4, fontSize: '0.73rem' }}
+                  />
+                  <button type="submit" className="game-btn game-btn-sm">
+                    <UserPlus size={12} />
+                  </button>
+                </form>
+                {socialState.friends.map((f) => (
+                  <div key={f} className="social-row">
+                    <span>{f}</span>
+                    <button
+                      type="button"
+                      className="game-btn game-btn-sm game-btn-danger"
+                      style={{ padding: '2px 5px' }}
+                      onClick={() => onUpdateSocial(removeFriend(socialState, f))}
+                    >
+                      <Trash2 size={10} />
+                    </button>
+                  </div>
+                ))}
+
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#fca5a5', marginTop: 2 }}>
+                  Ignore List ({socialState.ignored.length})
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!ignoreInput.trim()) return;
+                    onUpdateSocial(addIgnored(socialState, ignoreInput));
+                    setIgnoreInput('');
+                  }}
+                  style={{ display: 'flex', gap: 4 }}
+                >
+                  <input
+                    type="text"
+                    className="text-input"
+                    placeholder="Mute player name..."
+                    value={ignoreInput}
+                    onChange={(e) => setIgnoreInput(e.target.value)}
+                    style={{ flex: 1, paddingBlock: 4, fontSize: '0.73rem' }}
+                  />
+                  <button type="submit" className="game-btn game-btn-sm">
+                    Mute
+                  </button>
+                </form>
+                {socialState.ignored.map((ig) => (
+                  <div key={ig} className="social-row">
+                    <span>{ig}</span>
+                    <button
+                      type="button"
+                      className="game-btn game-btn-sm"
+                      style={{ padding: '2px 5px' }}
+                      onClick={() => onUpdateSocial(removeIgnored(socialState, ig))}
+                    >
+                      Unmute
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {leftTab === 'guide' && (
               <div style={{ fontSize: '0.75rem', lineHeight: 1.45, color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div><strong>Move:</strong> <code>Z / X</code> (or <code>A/D</code>, <code>←/→</code>)</div>
@@ -428,14 +582,20 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
         {/* Center Column: Arcane City Match Browser, Templates & P2P Join */}
         <section className="lobby-center-panel" aria-label="Arcane City Match Hub">
           <div className="arcane-city-header">
-            <h2 className="arcane-city-title">Arcane City</h2>
-            <span className="arcane-city-sub">All Games &amp; Custom Match Hub</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <h2 className="arcane-city-title">Arcane City</h2>
+              <span className="arcane-city-sub">
+                {arcadeServerStatus === 'connected'
+                  ? 'Live Server Connected'
+                  : 'All Games & P2P Match Hub'}
+              </span>
+            </div>
 
             <form onSubmit={handleJoinSubmit} className="join-room-form">
               <input
                 type="text"
                 className="text-input"
-                style={{ width: 155, paddingBlock: 5, fontSize: '0.8rem', textTransform: 'uppercase' }}
+                style={{ width: 150, paddingBlock: 5, fontSize: '0.8rem', textTransform: 'uppercase' }}
                 placeholder="Room Code (ARC-...)"
                 value={roomInput}
                 onChange={(e) => setRoomInput(e.target.value)}
@@ -445,6 +605,15 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                 <Globe size={13} />
                 Join Room
               </button>
+              <button
+                type="button"
+                className="game-btn game-btn-sm"
+                onClick={handleSpectateClick}
+                title="Spectate live P2P match"
+              >
+                <Eye size={13} />
+                Spectate
+              </button>
             </form>
           </div>
 
@@ -453,13 +622,44 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             <table className="lobby-match-table">
               <thead>
                 <tr>
-                  <th>Action</th>
-                  <th>Match Preset</th>
-                  <th>Rules &amp; Map</th>
-                  <th>Mode</th>
+                  <th>Status</th>
+                  <th>Owner / Preset</th>
+                  <th>Players / Rules</th>
+                  <th>Rating / Mode</th>
                 </tr>
               </thead>
               <tbody>
+                {publicRooms.map((rm) => (
+                  <tr key={rm.roomCode}>
+                    <td>
+                      <button
+                        type="button"
+                        className="game-btn game-btn-sm lobby-join-btn"
+                        onClick={() =>
+                          rm.status === 'spectate' || rm.status === 'playing'
+                            ? onSpectateOnlineRoom(rm.roomCode)
+                            : onJoinOnlineRoom(rm.roomCode)
+                        }
+                      >
+                        {rm.status === 'join' ? <Play size={12} /> : <Eye size={12} />}
+                        {rm.status === 'join' ? 'Join' : 'Spectate'}
+                      </button>
+                    </td>
+                    <td>
+                      <div style={{ fontWeight: 700, color: '#fff' }}>
+                        {rm.owner} ({rm.roomCode})
+                      </div>
+                    </td>
+                    <td style={{ color: 'var(--text-secondary)', fontSize: '0.77rem' }}>
+                      {rm.players}/{rm.maxPlayers} · {rm.mapStyle} · {rm.optionsSummary}
+                    </td>
+                    <td>
+                      <span className="game-badge gold">
+                        {rm.avgRating} ELO · {rm.elapsedMinutes}m
+                      </span>
+                    </td>
+                  </tr>
+                ))}
                 {QUICK_TEMPLATES.map((tpl) => (
                   <tr key={tpl.id}>
                     <td>
@@ -500,10 +700,20 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             <button
               type="button"
               className="lobby-cta-btn cta-online"
-              onClick={onHostOnlineRoom}
+              onClick={() => onHostOnlineRoom('rated')}
+              title="Host a 1v1 Rated P2P Room"
+            >
+              <Trophy size={16} />
+              Rated Queue (P2P)
+            </button>
+            <button
+              type="button"
+              className="lobby-cta-btn cta-online"
+              onClick={() => onHostOnlineRoom('team-rated')}
+              title="Host a 2v2 Team Rated P2P Room"
             >
               <Users size={16} />
-              Host Online Room (P2P)
+              Team Rated (P2P)
             </button>
             <button
               type="button"
@@ -555,10 +765,24 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
 
       {/* Bottom Lobby Chat & System Log */}
       <section className="lobby-chat-bar" aria-label="Lobby Chat">
+        <div className="chat-filter-row">
+          {(['all', 'lobby', 'game', 'clan', 'spectator'] as const).map((ch) => (
+            <button
+              key={ch}
+              type="button"
+              className={`opt-chip ${chatFilter === ch ? 'is-selected' : ''}`}
+              style={{ padding: '1px 7px', fontSize: '0.66rem' }}
+              onClick={() => setChatFilter(ch)}
+            >
+              {ch.toUpperCase()}
+            </button>
+          ))}
+        </div>
         <div className="lobby-chat-messages">
-          {chatMessages.map((msg) => (
+          {visibleMessages.map((msg) => (
             <div key={msg.id} className={`chat-line ${msg.system ? 'is-system' : ''}`}>
               <span className="chat-time">{msg.timestamp}</span>{' '}
+              {msg.channel && <span className="chat-channel-tag">[{msg.channel}]</span>}{' '}
               {!msg.system && <strong className="chat-sender">{msg.sender}: </strong>}
               <span>{msg.text}</span>
             </div>

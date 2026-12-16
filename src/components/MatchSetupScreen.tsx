@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   BookmarkPlus,
   Dices,
+  Eye,
   FolderOpen,
   Link2,
   Play,
@@ -17,6 +18,7 @@ import type {
   LobbyPlayerSlot,
   MatchScheme,
   MatchSettings,
+  SpectatorInfo,
 } from '../types/match';
 import {
   ARMAGEDDON_CATALOG,
@@ -31,6 +33,8 @@ import { BanPickerModal } from './BanPickerModal';
 interface MatchSetupScreenProps {
   settings: MatchSettings;
   slots: LobbyPlayerSlot[];
+  spectators?: SpectatorInfo[];
+  isSpectator?: boolean;
   isOnlineHost: boolean;
   isOnlineClient: boolean;
   roomCode: string | null;
@@ -49,6 +53,7 @@ interface MatchSetupScreenProps {
   onLoadScheme: (scheme: MatchScheme) => void;
   onDeleteScheme: (id: string) => void;
   onCopyInviteLink: () => void;
+  onCopySpectateLink?: () => void;
   onBackToLobby: () => void;
   onEditSpellbook: () => void;
   onOpenSettings: () => void;
@@ -59,6 +64,8 @@ interface MatchSetupScreenProps {
 export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
   settings,
   slots,
+  spectators = [],
+  isSpectator = false,
   isOnlineHost,
   isOnlineClient,
   roomCode,
@@ -77,6 +84,7 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
   onLoadScheme,
   onDeleteScheme,
   onCopyInviteLink,
+  onCopySpectateLink,
   onBackToLobby,
   onEditSpellbook,
   onOpenSettings,
@@ -158,6 +166,7 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
             {roomCode && (
               <div style={{ fontSize: '0.72rem', color: 'var(--sky-blue-title)' }}>
                 {p2pStatus}
+                {spectators.length > 0 ? ` · ${spectators.length} Spectator(s)` : ''}
               </div>
             )}
           </div>
@@ -177,6 +186,11 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
                       }}
                     />
                     {slot.name}
+                    {slot.disconnected && (
+                      <span className="game-badge warn" style={{ fontSize: '0.6rem' }}>
+                        Reconnecting
+                      </span>
+                    )}
                   </span>
                   {settings.gameMode === 'teams' && (
                     <button
@@ -843,17 +857,30 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
           {/* Bottom Invite & Start Match Row */}
           <div className="setup-footer-actions">
             {roomCode ? (
-              <button type="button" className="game-btn" onClick={onCopyInviteLink}>
-                <Link2 size={15} />
-                Invite Players ({roomCode})
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button type="button" className="game-btn" onClick={onCopyInviteLink}>
+                  <Link2 size={15} />
+                  Invite Players ({roomCode})
+                </button>
+                {settings.spectatorsEnabled && onCopySpectateLink && (
+                  <button type="button" className="game-btn" onClick={onCopySpectateLink}>
+                    <Eye size={15} />
+                    Spectate Link
+                  </button>
+                )}
+              </div>
             ) : (
               <span style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
                 Ready to enter the Arena with {slots.length} Arcanists.
               </span>
             )}
 
-            {isOnlineClient ? (
+            {isSpectator ? (
+              <span className="spectator-banner" style={{ padding: '7px 14px', fontSize: '0.82rem' }}>
+                <Eye size={14} />
+                Spectating — Waiting for Host to launch...
+              </span>
+            ) : isOnlineClient ? (
               <button
                 type="button"
                 className="lobby-cta-btn cta-online"

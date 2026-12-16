@@ -2322,17 +2322,18 @@ button {
 }
 
 .arena-wiz-card {
-  background: linear-gradient(180deg, rgba(110, 16, 16, 0.92), rgba(58, 9, 9, 0.94));
-  border: 2px solid #991b1b;
-  border-radius: 3px;
-  padding: 4px 9px;
-  min-width: 112px;
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.65);
+  background: linear-gradient(180deg, rgba(24, 28, 48, 0.94), rgba(11, 14, 26, 0.96));
+  border: 2px solid #49547d;
+  border-radius: 5px;
+  padding: 5px 9px;
+  min-width: 134px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.68);
 }
 
 .arena-wiz-card.is-turn {
   border-color: var(--flame-gold);
-  box-shadow: 0 0 12px rgba(255, 212, 71, 0.55);
+  background: linear-gradient(180deg, rgba(64, 20, 22, 0.94), rgba(28, 10, 14, 0.96));
+  box-shadow: 0 0 14px rgba(255, 212, 71, 0.55);
 }
 
 .arena-wiz-card.is-dead {
@@ -2349,17 +2350,40 @@ button {
   color: #fff;
 }
 
-.arena-wiz-bars {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 2px;
-  font-size: 0.72rem;
-  font-weight: 800;
+.arena-hp-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  margin-top: 4px;
+  background: rgba(8, 10, 20, 0.95);
+  border: 1px solid #334155;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.arena-hp-fill {
+  height: 100%;
+  transition: width 160ms ease;
+}
+
+.arena-shield-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 2.5px;
+  background: #38bdf8;
+  box-shadow: 0 0 6px #38bdf8;
+}
+
+.arena-tower-fill {
+  height: 100%;
+  background: #f59e0b;
 }
 
 .arena-hp-badge {
-  color: #fecaca;
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #f8fafc;
 }
 
 .arena-shield-badge {
@@ -2369,40 +2393,88 @@ button {
 .arena-clock-box {
   display: flex;
   align-items: center;
-  gap: 8px;
-  background: rgba(18, 22, 42, 0.92);
-  border: 2px solid #525d8a;
-  border-radius: 4px;
-  padding: 5px 12px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.7);
+  gap: 10px;
+  background: linear-gradient(180deg, rgba(22, 27, 48, 0.95), rgba(11, 14, 26, 0.96));
+  border: 2px solid #596799;
+  outline: 1.5px solid #090b14;
+  border-radius: 6px;
+  padding: 5px 14px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.72);
 }
 
 .arena-turn-num {
   font-family: 'Cinzel', Georgia, serif;
-  font-size: 1rem;
+  font-size: 0.92rem;
   font-weight: 800;
   color: #f8fafc;
 }
 
 .arena-timer-num {
   font-family: 'Cinzel', Georgia, serif;
-  font-size: 1.08rem;
+  font-size: 1.15rem;
   font-weight: 800;
-  color: #f87171;
+  color: #fde047;
+  min-width: 34px;
+  text-align: center;
 }
 
-.arena-wind-pill {
+.arena-timer-num.is-urgent {
+  color: #f87171;
+  text-shadow: 0 0 10px rgba(248, 113, 113, 0.65);
+}
+
+.arena-wind-meter {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 0.76rem;
-  font-weight: 700;
+  gap: 6px;
+  padding-left: 6px;
+  border-left: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.arena-wind-track {
+  position: relative;
+  width: 68px;
+  height: 7px;
+  background: rgba(9, 11, 22, 0.9);
+  border: 1px solid #475569;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.arena-wind-center-tick {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: rgba(255, 255, 255, 0.45);
+  transform: translateX(-50%);
+}
+
+.arena-wind-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, #38bdf8, #a5f3fc);
+}
+
+.arena-wind-val {
+  font-size: 0.72rem;
+  font-weight: 800;
   color: #7dd3fc;
 }
 
 .arena-top-controls {
   display: flex;
+  align-items: center;
   gap: 6px;
+}
+
+.arena-top-divider {
+  width: 1px;
+  height: 20px;
+  background: rgba(148, 163, 184, 0.28);
+  margin: 0 2px;
 }
 
 .arena-bottom-hud {
@@ -2410,9 +2482,9 @@ button {
   bottom: 8px;
   left: 10px;
   right: 10px;
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: end;
   gap: 12px;
   pointer-events: none;
 }
@@ -2421,23 +2493,33 @@ button {
   pointer-events: auto;
 }
 
-.arena-bottom-left {
+.arena-bottom-spacer {
+  pointer-events: none;
+}
+
+.arena-spell-dock {
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 6px;
-  max-width: calc(100vw - 256px);
+  max-width: min(820px, calc(100vw - 245px));
 }
 
 .arena-combat-log {
-  max-width: 560px;
-  background: rgba(15, 18, 28, 0.84);
+  position: absolute;
+  left: 10px;
+  bottom: 78px;
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  background: rgba(12, 15, 26, 0.88);
   border: 1.5px solid #495374;
-  border-radius: 3px;
-  padding: 6px 9px;
-  font-size: 0.73rem;
+  border-radius: 5px;
+  padding: 6px 10px;
+  font-size: 0.72rem;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65);
 }
 
 .arena-log-line.tone-damage {
@@ -2454,28 +2536,70 @@ button {
   font-weight: 700;
 }
 
-.arena-action-strip {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  background: rgba(18, 21, 38, 0.9);
-  border: 1.5px solid #4c567d;
-  border-radius: 3px;
-  padding: 5px 10px;
-}
-
-.arena-power-control {
+.arena-context-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 0.75rem;
-  color: var(--flame-gold);
+  gap: 8px;
+  background: rgba(14, 18, 34, 0.92);
+  border: 1.5px solid #596799;
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-size: 0.72rem;
+  color: #e2e8f0;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65);
 }
 
-.arena-aim-hint {
-  font-size: 0.72rem;
-  color: var(--text-secondary);
+.arena-spell-tooltip {
+  width: min(440px, 90vw);
+  background: linear-gradient(180deg, rgba(18, 22, 42, 0.97), rgba(10, 12, 24, 0.98));
+  border: 1.5px solid #f59e0b;
+  border-radius: 6px;
+  padding: 8px 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.82);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.arena-tooltip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+  color: #f8fafc;
+}
+
+.arena-tooltip-desc {
+  margin: 0;
+  font-size: 0.73rem;
+  line-height: 1.35;
+  color: #cbd5e1;
+}
+
+.arena-tooltip-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.69rem;
+  color: #94a3b8;
+}
+
+.arena-controls-popover {
+  width: min(520px, 92vw);
+}
+
+.arena-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+  font-size: 0.7rem;
+  color: #cbd5e1;
+}
+
+.arena-controls-grid strong {
+  color: #fde047;
 }
 
 .arena-fuse-pills {
@@ -2525,9 +2649,9 @@ button {
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
-  background: rgba(14, 18, 34, 0.88);
+  background: rgba(14, 18, 34, 0.9);
   border: 1.5px solid #4c567d;
-  border-radius: 3px;
+  border-radius: 4px;
   padding: 4px 8px;
 }
 
@@ -2559,23 +2683,26 @@ button {
   color: #cbd5e1;
 }
 
-.arena-spell-banner {
-  font-size: 0.76rem;
-  color: var(--sky-blue-title);
-}
-
-/* Iconic Crimson-and-Gold Bottom Spell Hotbar */
+/* Iconic Crimson-and-Gold Centered Bottom Spellbook Bar */
 .arena-crimson-hotbar {
+  width: fit-content;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   flex-wrap: wrap;
-  background: linear-gradient(180deg, #991b1b 0%, #5c0f0f 100%);
+  background: linear-gradient(180deg, #8b1c1c 0%, #520e0e 58%, #360707 100%);
   border: 2px solid #f59e0b;
   outline: 2px solid #090b14;
-  border-radius: 4px;
+  border-radius: 7px;
   padding: 5px 8px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.8);
+  box-shadow: inset 0 1px 0 rgba(255, 224, 130, 0.35), 0 8px 22px rgba(0, 0, 0, 0.85);
+  transition: opacity 160ms ease, filter 160ms ease;
+}
+
+.arena-crimson-hotbar.is-waiting-turn {
+  opacity: 0.72;
+  filter: saturate(0.7);
 }
 
 .arena-familiar-orb {
@@ -2583,14 +2710,20 @@ button {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 2px 5px;
-  border-radius: 3px;
-  background: rgba(12, 14, 26, 0.85);
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #1d233f 0%, #0d1020 100%);
   border: 1.5px solid #ffd447;
   font-size: 0.6rem;
   font-weight: 800;
   color: var(--flame-gold);
   margin-right: 3px;
+  cursor: pointer;
+}
+
+.arena-familiar-orb:disabled {
+  cursor: default;
+  opacity: 0.82;
 }
 
 .arena-hotbar-btn {
@@ -2598,12 +2731,12 @@ button {
   width: 38px;
   height: 38px;
   padding: 0;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #262e54 0%, #12162b 92%);
+  border-radius: 6px;
+  background: linear-gradient(180deg, #272f56 0%, #111529 100%);
   border: 2px solid #7c88b8;
   display: grid;
   place-items: center;
-  transition: transform 100ms ease, border-color 100ms ease;
+  transition: transform 100ms ease, border-color 100ms ease, box-shadow 100ms ease;
 }
 
 .arena-hotbar-btn:hover {
@@ -2618,8 +2751,28 @@ button {
 }
 
 .arena-hotbar-btn.is-disabled {
-  opacity: 0.42;
-  filter: grayscale(0.8);
+  opacity: 0.45;
+  filter: grayscale(0.75);
+}
+
+.arena-hotbar-key {
+  position: absolute;
+  top: 1px;
+  left: 3px;
+  font-size: 0.54rem;
+  font-weight: 800;
+  color: rgba(248, 250, 252, 0.72);
+  text-shadow: 0 1px 2px #000;
+  pointer-events: none;
+}
+
+.arena-hotbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+  padding-left: 6px;
+  border-left: 1px solid rgba(255, 212, 71, 0.3);
 }
 
 .hotbar-charge-tag {
@@ -2642,7 +2795,7 @@ button {
 .hotbar-cd-overlay {
   position: absolute;
   inset: 0;
-  border-radius: 50%;
+  border-radius: 5px;
   background: rgba(9, 11, 20, 0.78);
   display: grid;
   place-items: center;
@@ -2652,10 +2805,11 @@ button {
 }
 
 .arena-minimap-frame {
+  justify-self: end;
   background: rgba(16, 19, 34, 0.94);
-  border: 2px solid #55618c;
+  border: 2px solid #f59e0b;
   outline: 2px solid #090b14;
-  border-radius: 3px;
+  border-radius: 5px;
   padding: 3px;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.8);
 }
@@ -2753,6 +2907,82 @@ button {
   background: rgba(15, 19, 36, 0.86);
   border: 1px solid #4c567d;
   border-radius: 4px;
+}
+
+/* Phase 7: Lockstep Sync, Spectators, Chat Channels & Social */
+.sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #4ade80;
+  background: rgba(20, 83, 45, 0.45);
+  border: 1px solid #22c55e;
+}
+
+.sync-badge.is-resynced {
+  color: #fde68a;
+  background: rgba(146, 64, 14, 0.55);
+  border-color: #f59e0b;
+}
+
+.spectator-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  color: #e0f2fe;
+  background: rgba(14, 116, 144, 0.55);
+  border: 1px solid #38bdf8;
+}
+
+.arena-chat-drawer {
+  position: absolute;
+  top: 66px;
+  right: 14px;
+  z-index: 25;
+  width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: rgba(12, 15, 30, 0.94);
+  border: 2px solid #55618c;
+  outline: 2px solid #090b14;
+  border-radius: 5px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.85);
+}
+
+.chat-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.chat-channel-tag {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: #7dd3fc;
+  text-transform: uppercase;
+}
+
+.social-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 7px;
+  background: rgba(15, 19, 36, 0.88);
+  border: 1px solid #3a4468;
+  border-radius: 3px;
+  font-size: 0.72rem;
 }
 
 @media (max-width: 1120px) {

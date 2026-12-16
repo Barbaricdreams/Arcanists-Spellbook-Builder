@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Keyboard, RotateCcw, Sliders, Volume2, VolumeX, X } from 'lucide-react';
+import { Globe, Keyboard, RotateCcw, Sliders, Volume2, VolumeX, X } from 'lucide-react';
 import {
   DEFAULT_KEYBINDS,
+  DEFAULT_NETWORK_RELAY,
   DEFAULT_USER_SETTINGS,
   formatKeyCodeLabel,
   type KeybindConfig,
@@ -156,6 +157,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onUpdate({
                   ...DEFAULT_USER_SETTINGS,
                   keybinds: { ...DEFAULT_KEYBINDS },
+                  network: { ...DEFAULT_NETWORK_RELAY },
                 })
               }
             >
@@ -191,6 +193,68 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               );
             })}
+          </div>
+        </div>
+
+        {/* Multiplayer & ICE/TURN Relay */}
+        <div className="grimoire-col" style={{ gap: 7 }}>
+          <strong style={{ fontSize: '0.84rem', color: 'var(--flame-gold)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <Globe size={14} />
+            Multiplayer ICE/TURN &amp; Arcane City Server
+          </strong>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            <input
+              type="text"
+              className="text-input"
+              placeholder="TURN URL (e.g. turn:relay.example.com:3478)"
+              value={settings.network.turnUrl}
+              onChange={(e) =>
+                onUpdate({
+                  ...settings,
+                  network: { ...settings.network, turnUrl: e.target.value },
+                })
+              }
+              style={{ gridColumn: '1 / -1', fontSize: '0.74rem', padding: '5px 8px' }}
+            />
+            <input
+              type="text"
+              className="text-input"
+              placeholder="TURN Username (optional)"
+              value={settings.network.turnUsername}
+              onChange={(e) =>
+                onUpdate({
+                  ...settings,
+                  network: { ...settings.network, turnUsername: e.target.value },
+                })
+              }
+              style={{ fontSize: '0.74rem', padding: '5px 8px' }}
+            />
+            <input
+              type="password"
+              className="text-input"
+              placeholder="TURN Credential (optional)"
+              value={settings.network.turnCredential}
+              onChange={(e) =>
+                onUpdate({
+                  ...settings,
+                  network: { ...settings.network, turnCredential: e.target.value },
+                })
+              }
+              style={{ fontSize: '0.74rem', padding: '5px 8px' }}
+            />
+            <input
+              type="text"
+              className="text-input"
+              placeholder="Arcane City WS Server URL (optional Tier B)"
+              value={settings.network.arcaneCityServerUrl}
+              onChange={(e) =>
+                onUpdate({
+                  ...settings,
+                  network: { ...settings.network, arcaneCityServerUrl: e.target.value },
+                })
+              }
+              style={{ gridColumn: '1 / -1', fontSize: '0.74rem', padding: '5px 8px' }}
+            />
           </div>
         </div>
       </div>

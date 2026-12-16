@@ -1,11 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   Crosshair,
   Download,
+  Eye,
   Film,
   Flag,
   Flame,
+  HelpCircle,
+  MessageSquare,
   RotateCcw,
+  ScrollText,
+  Send,
   Settings,
   SkipForward,
   Sparkles,
@@ -14,9 +20,12 @@ import {
 } from 'lucide-react';
 import type { Spell, Spellbook } from '../types/spells';
 import type {
+  ChatChannel,
+  ChatMessage,
   LobbyPlayerSlot,
   MatchSettings,
   MatchUiSnapshot,
+  SpectatorInfo,
   TurnActionPacket,
 } from '../types/match';
 import { MatchEngine, type AimOverlayState } from '../engine/matchEngine';
@@ -24,6 +33,12 @@ import { soundEngine } from '../audio/soundEngine';
 import type { UserSettings } from '../utils/settingsStorage';
 import { isMinionAbilityUnlocked } from '../engine/minionCatalog';
 import { findShelteringTower } from '../engine/towerMechanics';
+import {
+  LockstepSyncController,
+  catchUpEngineFromHistory,
+  type LockstepNetMessage,
+  type LockstepSyncStats,
+} from '../network/lockstepSync';
 import {
   buildReplayFile,
   downloadReplayFile,
@@ -50,6 +65,16 @@ import {
 import { executeBotTurn } from '../engine/botAI';
 import { FamiliarSprite, SpellSigilIcon } from './Icons';
 
+export interface MatchSyncBridge {
+  sendSpectatorCatchup: (peerId: string, spectators: SpectatorInfo[]) => void;
+  sendReconnectSync: (peerId: string, reclaimedSlotId: string) => void;
+}
+
+export type SyncCatchupPayload = Extract<
+  LockstepNetMessage,
+  { type: 'SPECTATOR_CATCHUP' | 'RECONNECT_SYNC' }
+>;
+
 interface MatchArenaProps {
   settings: MatchSettings;
   slots: LobbyPlayerSlot[];
@@ -58,10 +83,19 @@ interface MatchArenaProps {
   userSettings: UserSettings;
   isOnlineMatch: boolean;
   isOnlineHost: boolean;
+  isSpectator?: boolean;
+  spectators?: SpectatorInfo[];
   myPeerId: string | null;
   incomingPackets: TurnActionPacket[];
   onConsumePackets: () => void;
   onBroadcastPacket: (packet: TurnActionPacket) => void;
+  initialSyncCatchup?: SyncCatchupPayload | null;
+  lockstepMessages?: Array<{ senderId: string; msg: LockstepNetMessage }>;
+  onConsumeLockstepMessages?: () => void;
+  onSendLockstepMessage?: (targetPeerId: string | 'all', msg: LockstepNetMessage) => void;
+  onRegisterSyncBridge?: (bridge: MatchSyncBridge | null) => void;
+  chatMessages?: ChatMessage[];
+  onSendChat?: (text: string, channel?: ChatChannel) => void;
   onOpenSettings: () => void;
   onExitToSetup: () => void;
   onEditSpellbook: () => void;
@@ -71,6 +105,7 @@ interface MatchArenaProps {
   onWatchReplay?: (file: ReplayFile) => void;
   onReplaySaved?: (items: ReplayLibraryItem[]) => void;
   onProgressionUpdated?: (res: RecordResult) => void;
+  onRatedMatchResult?: (won: boolean) => void;
 }
 
 export const MatchArena: React.FC<MatchArenaProps> = ({
@@ -81,10 +116,19 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   userSettings,
   isOnlineMatch,
   isOnlineHost,
+  isSpectator = false,
+  spectators = [],
   myPeerId,
   incomingPackets,
   onConsumePackets,
   onBroadcastPacket,
+  initialSyncCatchup = null,
+  lockstepMessages = [],
+  onConsumeLockstepMessages,
+  onSendLockstepMessage,
+  onRegisterSyncBridge,
+  chatMessages = [],
+  onSendChat,
   onOpenSettings,
   onExitToSetup,
   onEditSpellbook,
@@ -94,6 +138,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   onWatchReplay,
   onReplaySaved,
   onProgressionUpdated,
+  onRatedMatchResult,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
@@ -105,11 +150,26 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   const [arrowTargetSet, setArrowTargetSet] = useState(false);
   const [altExtendActive, setAltExtendActive] = useState(false);
   const [hoveredHotbarSpell, setHoveredHotbarSpell] = useState<Spell | null>(null);
-  const [showLog, setShowLog] = useState(true);
+  const [hoveredFamiliar, setHoveredFamiliar] = useState(false);
+  const [showLog, setShowLog] = useState(false);
+  const [showControlsHelp, setShowControlsHelp] = useState(false);
+  const [confirmSurrender, setConfirmSurrender] = useState(false);
   const [lastReplayFile, setLastReplayFile] = useState<ReplayFile | null>(null);
   const [matchReward, setMatchReward] = useState<RecordResult | null>(null);
   const [matchWinnerId, setMatchWinnerId] = useState<string | null>(null);
+  const [syncStats, setSyncStats] = useState<LockstepSyncStats | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [arenaChatInput, setArenaChatInput] = useState('');
+  const [arenaChatChannel, setArenaChatChannel] = useState<ChatChannel>(
+    isSpectator ? 'spectator' : 'game'
+  );
   const finishedHandledRef = useRef(false);
+  const lockstepRef = useRef<LockstepSyncController | null>(null);
+  const spectatorFocusIdRef = useRef('');
+  const onSendLockstepRef = useRef(onSendLockstepMessage);
+  onSendLockstepRef.current = onSendLockstepMessage;
+  const onBroadcastPacketRef = useRef(onBroadcastPacket);
+  onBroadcastPacketRef.current = onBroadcastPacket;
 
   // Camera & Input Refs
   const camRef = useRef({ x: 800, y: 450, zoom: 1.0, manualPan: false });
@@ -134,6 +194,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   const aiPendingTurnRef = useRef<string>('');
   const canControlActiveRef = useRef(false);
   const activeWizardRef = useRef<MatchUiSnapshot['wizards'][number] | null>(null);
+  const hudWizardRef = useRef<MatchUiSnapshot['wizards'][number] | null>(null);
   const userSettingsRef = useRef(userSettings);
   userSettingsRef.current = userSettings;
   const shakeRef = useRef(0);
@@ -148,24 +209,80 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     aimRef.current.bombFuseSeconds = bombFuseSeconds;
   }, [bombFuseSeconds]);
 
-  // Initialize MatchEngine
+  // Initialize MatchEngine (+ LockstepSyncController for online matches / catch-up)
   useEffect(() => {
-    const engine = new MatchEngine(
-      settings,
-      slots,
-      spellById,
-      bookById,
-      (snap) => {
-        setSnapshot(snap);
-      },
-      (ev) => {
-        soundEngine.handleEngineEvent(ev);
-        if (ev.type === 'explosion' && userSettingsRef.current.screenShake) {
-          shakeRef.current = Math.max(shakeRef.current, Math.min(14, ev.radius * 0.25));
-        }
+    const handleSound = (ev: Parameters<NonNullable<ConstructorParameters<typeof MatchEngine>[5]>>[0]) => {
+      soundEngine.handleEngineEvent(ev);
+      if (ev.type === 'explosion' && userSettingsRef.current.screenShake) {
+        shakeRef.current = Math.max(shakeRef.current, Math.min(14, ev.radius * 0.25));
       }
-    );
+    };
+
+    const handleTurnDone = (info: Parameters<NonNullable<ConstructorParameters<typeof MatchEngine>[6]>>[0]) => {
+      lockstepRef.current?.reportTurnComplete(info);
+    };
+
+    let engine: MatchEngine;
+    if (initialSyncCatchup) {
+      const caught = catchUpEngineFromHistory(
+        initialSyncCatchup.settings,
+        initialSyncCatchup.slots,
+        initialSyncCatchup.replayEntries,
+        initialSyncCatchup.totalFrames,
+        initialSyncCatchup.snapshot,
+        spellById,
+        bookById,
+        (snap) => setSnapshot(snap),
+        handleTurnDone
+      );
+      engine = caught.engine;
+    } else {
+      engine = new MatchEngine(
+        settings,
+        slots,
+        spellById,
+        bookById,
+        (snap) => setSnapshot(snap),
+        handleSound,
+        handleTurnDone
+      );
+    }
+
     engineRef.current = engine;
+
+    if (isOnlineMatch && onSendLockstepRef.current) {
+      const ctrl = new LockstepSyncController({
+        role: isSpectator ? 'spectator' : isOnlineHost ? 'host' : 'client',
+        localId: myPeerId ?? (isOnlineHost ? 'host' : 'peer'),
+        engine,
+        sendToPeer: (target, msg) => onSendLockstepRef.current?.(target, msg),
+        onStatus: (st) => setSyncStats({ ...st }),
+      });
+      lockstepRef.current = ctrl;
+      setSyncStats({ ...ctrl.stats });
+
+      if (isOnlineHost && onRegisterSyncBridge) {
+        onRegisterSyncBridge({
+          sendSpectatorCatchup: (peerId, specList) => {
+            onSendLockstepRef.current?.(
+              peerId,
+              ctrl.buildSpectatorCatchup(settings, slots, specList)
+            );
+          },
+          sendReconnectSync: (peerId, reclaimedSlotId) => {
+            onSendLockstepRef.current?.(
+              peerId,
+              ctrl.buildReconnectSync(settings, slots, reclaimedSlotId)
+            );
+          },
+        });
+      }
+    } else {
+      lockstepRef.current = null;
+      setSyncStats(null);
+      onRegisterSyncBridge?.(null);
+    }
+
     const firstWiz = engine.getActiveWizard();
     camRef.current = {
       x: firstWiz?.x ?? engine.terrain.width / 2,
@@ -184,9 +301,11 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     setMatchReward(null);
     setMatchWinnerId(null);
     return () => {
+      lockstepRef.current = null;
+      onRegisterSyncBridge?.(null);
       engineRef.current = null;
     };
-  }, [settings, slots, spellById, bookById, rematchNonce]);
+  }, [settings, slots, spellById, bookById, rematchNonce, initialSyncCatchup, isOnlineMatch, isOnlineHost, isSpectator, myPeerId]);
 
   // Persist replay & progression once when match reaches finished phase
   useEffect(() => {
@@ -234,11 +353,14 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         saveProgression(res.state);
         setMatchReward(res);
         onProgressionUpdated?.(res);
+        if (!isSpectator && !rec.vsAI && isOnlineMatch) {
+          onRatedMatchResult?.(won);
+        }
       }
     }
-  }, [snapshot?.phase, settings, slots, myPeerId, spellById, onReplaySaved, onProgressionUpdated]);
+  }, [snapshot?.phase, settings, slots, myPeerId, spellById, isSpectator, isOnlineMatch, onReplaySaved, onProgressionUpdated, onRatedMatchResult]);
 
-  // Apply incoming P2P packets
+  // Apply incoming legacy P2P packets + lockstep messages
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine || incomingPackets.length === 0) return;
@@ -247,6 +369,24 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     }
     onConsumePackets();
   }, [incomingPackets, onConsumePackets]);
+
+  useEffect(() => {
+    const ctrl = lockstepRef.current;
+    if (!ctrl || lockstepMessages.length === 0) return;
+    for (const item of lockstepMessages) {
+      ctrl.handleMessage(item.senderId, item.msg);
+    }
+    onConsumeLockstepMessages?.();
+  }, [lockstepMessages, onConsumeLockstepMessages]);
+
+  const emitActionPacket = (packet: TurnActionPacket) => {
+    if (!isOnlineMatch) return;
+    if (lockstepRef.current) {
+      lockstepRef.current.sendLocalAction(packet);
+    } else {
+      onBroadcastPacketRef.current(packet);
+    }
+  };
 
   // Main 60 FPS Simulation & Render Loop
   useEffect(() => {
@@ -274,6 +414,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
 
         const active = engine.getActiveWizard();
         const isLocalHumanTurn =
+          !isSpectator &&
           active &&
           active.controller === 'human' &&
           (!isOnlineMatch || !active.peerId || active.peerId === myPeerId);
@@ -297,13 +438,16 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           }
         }
 
-        // Feed movement input into fixed-timestep engine using custom keybinds + fallbacks
+        // Feed movement input into fixed-timestep engine using authentic Arcanists controls
+        // (Lock movement while holding LMB to charge power, and keep Arrow keys strictly for camera panning)
         const kb = userSettingsRef.current.keybinds;
-        if (isLocalHumanTurn && engine.phase === 'aiming') {
+        let stepMoveDx: -1 | 0 | 1 = 0;
+        let stepMoveJump: 'none' | 'high' | 'long' = 'none';
+        if (isLocalHumanTurn && engine.phase === 'aiming' && !aimRef.current.isCharging) {
           const keys = keysRef.current;
-          let dx = 0;
-          if (keys.has(kb.walkLeft) || keys.has('KeyZ') || keys.has('KeyA') || keys.has('ArrowLeft')) dx -= 1;
-          if (keys.has(kb.walkRight) || keys.has('KeyX') || keys.has('KeyD') || keys.has('ArrowRight')) dx += 1;
+          let dx: -1 | 0 | 1 = 0;
+          if (keys.has(kb.walkLeft) || keys.has('KeyZ') || keys.has('KeyA') || keys.has('Comma')) dx = (dx - 1) as -1 | 0 | 1;
+          if (keys.has(kb.walkRight) || keys.has('KeyX') || keys.has('KeyD') || keys.has('Period')) dx = (dx + 1) as -1 | 0 | 1;
           const heldJump: 'none' | 'high' | 'long' =
             keys.has(kb.highJump) ||
             keys.has('Backspace') ||
@@ -319,19 +463,32 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                 : 'none';
           const jump = latchedJumpRef.current !== 'none' ? latchedJumpRef.current : heldJump;
           latchedJumpRef.current = 'none';
+          stepMoveDx = dx;
+          stepMoveJump = jump;
           engine.setMoveInput(dx, jump);
         } else {
+          latchedJumpRef.current = 'none';
           engine.setMoveInput(0, 'none');
         }
 
-        // Camera Pan keys (custom panLeft / panRight or Q / E)
-        if (keysRef.current.has(kb.panLeft) || keysRef.current.has('KeyQ')) {
+        // Authentic 4-way Camera Pan keys (Arrow keys, matching Arcanists)
+        const keysNow = keysRef.current;
+        const panSpeed = 10 / camRef.current.zoom;
+        if (keysNow.has('ArrowLeft') || (kb.panLeft !== 'KeyQ' && keysNow.has(kb.panLeft))) {
           camRef.current.manualPan = true;
-          camRef.current.x -= 9;
+          camRef.current.x -= panSpeed;
         }
-        if (keysRef.current.has(kb.panRight) || keysRef.current.has('KeyE')) {
+        if (keysNow.has('ArrowRight') || (kb.panRight !== 'KeyE' && keysNow.has(kb.panRight))) {
           camRef.current.manualPan = true;
-          camRef.current.x += 9;
+          camRef.current.x += panSpeed;
+        }
+        if (keysNow.has('ArrowUp')) {
+          camRef.current.manualPan = true;
+          camRef.current.y -= panSpeed;
+        }
+        if (keysNow.has('ArrowDown')) {
+          camRef.current.manualPan = true;
+          camRef.current.y += panSpeed;
         }
 
         // AI Bot Turn Scheduling (Host runs AI in online matches; local runs offline)
@@ -356,52 +513,38 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
               executeBotTurn(
                 cur,
                 bot,
-                isOnlineMatch ? (packet) => onBroadcastPacket(packet) : undefined
+                isOnlineMatch
+                  ? (packet) => {
+                      if (lockstepRef.current) lockstepRef.current.sendLocalAction(packet);
+                      else onBroadcastPacketRef.current(packet);
+                    }
+                  : undefined
               );
             }, 680);
           }
         }
 
+        lockstepRef.current?.flushReadyFrames();
+
         // Fixed-Timestep Deterministic Physics
         const steps = engine.stepAccumulated(dt);
-        if (steps > 0 && isOnlineMatch && isLocalHumanTurn && active && engine.turnDelayRemaining <= 0) {
-          const keys = keysRef.current;
-          const moving =
-            keys.has('KeyZ') ||
-            keys.has('KeyX') ||
-            keys.has('KeyA') ||
-            keys.has('KeyD') ||
-            keys.has('ArrowLeft') ||
-            keys.has('ArrowRight') ||
-            keys.has('Backspace') ||
-            keys.has('Enter') ||
-            keys.has('Space');
-          if (moving) {
-            const selMinion = engine.getSelectedMinion();
-            if (selMinion) {
-              onBroadcastPacket({
-                type: 'MOVE_MINION',
-                wizardId: active.id,
-                minionId: selMinion.id,
-                x: selMinion.x,
-                y: selMinion.y,
-                vx: selMinion.vx,
-                vy: selMinion.vy,
-                facing: selMinion.facing,
-                grounded: selMinion.grounded,
-              });
-            } else {
-              onBroadcastPacket({
-                type: 'MOVE_POS',
-                wizardId: active.id,
-                x: active.x,
-                y: active.y,
-                vx: active.vx,
-                vy: active.vy,
-                facing: active.facing,
-                grounded: active.grounded,
-              });
-            }
+        if (
+          steps > 0 &&
+          isOnlineMatch &&
+          isLocalHumanTurn &&
+          active &&
+          engine.turnDelayRemaining <= 0 &&
+          (stepMoveDx !== 0 || stepMoveJump !== 'none')
+        ) {
+          for (let s = 0; s < steps; s++) {
+            const pkt: TurnActionPacket = {
+              type: 'MOVE_INPUT',
+              wizardId: active.id,
+              dx: stepMoveDx,
+              jump: s === 0 ? stepMoveJump : 'none',
+            };
+            if (lockstepRef.current) lockstepRef.current.sendLocalAction(pkt);
+            else onBroadcastPacketRef.current(pkt);
           }
         }
 
@@ -414,6 +557,16 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           camRef.current.x += (followTarget.x - camRef.current.x) * 0.1;
           camRef.current.y += (followTarget.y - camRef.current.y) * 0.1;
         }
+
+        // Soft camera clamping so arena edges & wizard nameplates remain comfortably inside viewport
+        const viewHalfW = canvas.width / (2 * camRef.current.zoom);
+        const viewHalfH = canvas.height / (2 * camRef.current.zoom);
+        const minCamX = Math.min(engine.terrain.width / 2, Math.max(120, viewHalfW - 140));
+        const maxCamX = Math.max(engine.terrain.width / 2, engine.terrain.width - Math.max(120, viewHalfW - 140));
+        const minCamY = Math.min(engine.terrain.height / 2, Math.max(90, viewHalfH - 120));
+        const maxCamY = Math.max(engine.terrain.height / 2, engine.terrain.height - Math.max(90, viewHalfH - 170));
+        camRef.current.x = Math.max(minCamX, Math.min(maxCamX, camRef.current.x));
+        camRef.current.y = Math.max(minCamY, Math.min(maxCamY, camRef.current.y));
 
         const ctx = canvas.getContext('2d');
         if (ctx) {
@@ -456,7 +609,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
 
     rafId = window.requestAnimationFrame(loop);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isOnlineMatch, isOnlineHost, myPeerId, onBroadcastPacket]);
+  }, [isOnlineMatch, isOnlineHost, isSpectator, myPeerId]);
 
   const activeWizard = useMemo(
     () => snapshot?.wizards.find((w) => w.id === snapshot.activeWizardId) ?? null,
@@ -464,14 +617,33 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   );
 
   const canControlActive = Boolean(
-    activeWizard &&
+    !isSpectator &&
+      activeWizard &&
       activeWizard.controller === 'human' &&
       snapshot?.phase === 'aiming' &&
       (!isOnlineMatch || !activeWizard.peerId || activeWizard.peerId === myPeerId)
   );
 
+  // Keep player's own hotbar locked on screen during opponent / AI turns so opponent spells never leak
+  const hudWizard = useMemo(() => {
+    if (!snapshot) return null;
+    if (isSpectator) return activeWizard;
+    if (isOnlineMatch && myPeerId) {
+      return snapshot.wizards.find((w) => w.peerId === myPeerId) ?? activeWizard;
+    }
+    const humans = snapshot.wizards.filter((w) => w.controller === 'human');
+    if (humans.length === 1) return humans[0];
+    if (activeWizard?.controller === 'human') return activeWizard;
+    return humans.find((w) => w.alive) ?? humans[0] ?? activeWizard;
+  }, [snapshot, activeWizard, isSpectator, isOnlineMatch, myPeerId]);
+
   activeWizardRef.current = activeWizard;
+  hudWizardRef.current = hudWizard;
   canControlActiveRef.current = canControlActive;
+
+  useEffect(() => {
+    setConfirmSurrender(false);
+  }, [snapshot?.activeWizardId, snapshot?.turnNumber]);
 
   // Keep aiming state synced when selected spell or active turn changes
   useEffect(() => {
@@ -507,7 +679,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       targetY
     );
     if (ok && isOnlineMatch) {
-      onBroadcastPacket({
+      emitActionPacket({
         type: 'MINION_ABILITY',
         wizardId: wiz.id,
         minionId: minion.id,
@@ -554,7 +726,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       aimRef.current.arrowTargetY = null;
       setArrowTargetSet(false);
       if (isOnlineMatch) {
-        onBroadcastPacket({
+        emitActionPacket({
           type: 'CAST_SPELL',
           wizardId: wiz.id,
           spellId: engine.selectedSpellId,
@@ -577,7 +749,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       keysRef.current.add(e.code);
       const kb = userSettingsRef.current.keybinds;
 
-      if (e.code === 'Space' || e.code === 'Backspace' || e.code === 'Enter') {
+      if (e.code === 'Space' || e.code === 'Backspace' || e.code === 'Enter' || e.code.startsWith('Arrow')) {
         e.preventDefault();
       }
       if (e.code === 'AltLeft' || e.code === 'AltRight' || e.altKey) {
@@ -602,10 +774,29 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         latchedJumpRef.current = 'long';
       }
 
-      if (e.code >= 'Digit1' && e.code <= 'Digit5') {
-        const fuse = Number(e.code.replace('Digit', ''));
-        aimRef.current.bombFuseSeconds = fuse;
-        setBombFuseSeconds(fuse);
+      // Authentic Arcanists Number Keys: 1-5 fuse when Bomb selected; otherwise 1-9/0 select spell slot
+      if (/^Digit[0-9]$/.test(e.code)) {
+        const engine = engineRef.current;
+        const selectedCfg = engine ? engine.combatById.get(engine.selectedSpellId) : null;
+        if (selectedCfg?.archetype === 'projectile-bomb' && e.code >= 'Digit1' && e.code <= 'Digit5') {
+          const fuse = Number(e.code.replace('Digit', ''));
+          aimRef.current.bombFuseSeconds = fuse;
+          setBombFuseSeconds(fuse);
+        } else if (engine && hudWizardRef.current) {
+          const digit = Number(e.code.replace('Digit', ''));
+          const slotIdx = digit === 0 ? 9 : digit - 1;
+          const allSpells = [...hudWizardRef.current.spellIds, ...hudWizardRef.current.familiarSpells];
+          const chosenId = allSpells[slotIdx];
+          if (chosenId) {
+            engine.selectedSpellId = chosenId;
+            const cfg = engine.combatById.get(chosenId);
+            if (cfg) {
+              syncAimForSpell(aimRef.current, chosenId, cfg.archetype, activeWizardRef.current?.lastShot ?? null);
+            }
+            setArrowTargetSet(false);
+            engine.emitSnapshot();
+          }
+        }
       }
 
       if (e.code === kb.cycleUnit || e.code === 'KeyC' || e.code === 'KeyN') {
@@ -613,13 +804,16 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         if (engine) {
           const target = canControlActiveRef.current
             ? engine.cycleSelectedUnit()
-            : engine.getActiveWizard();
+            : isSpectator
+              ? engine.cycleAllLivingUnits(spectatorFocusIdRef.current)
+              : engine.getActiveWizard();
           if (target) {
+            spectatorFocusIdRef.current = target.id;
             camRef.current.manualPan = false;
             camRef.current.x = target.x;
             camRef.current.y = target.y;
             if (isOnlineMatch && canControlActiveRef.current && activeWizardRef.current) {
-              onBroadcastPacket({
+              emitActionPacket({
                 type: 'SELECT_UNIT',
                 wizardId: activeWizardRef.current.id,
                 unitId: target.id,
@@ -629,8 +823,37 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         }
       }
 
+      // Authentic `F`: Flip facing direction in place without risking falls
       if (e.code === 'KeyF') {
-        fireCast(aimRef.current.power, aimRef.current.targetX, aimRef.current.targetY);
+        const engine = engineRef.current;
+        if (engine && canControlActiveRef.current && activeWizardRef.current) {
+          if (engine.flipActiveFacing() && isOnlineMatch) {
+            emitActionPacket({ type: 'FLIP_FACING', wizardId: activeWizardRef.current.id });
+          }
+        }
+      }
+
+      // Authentic `Q`: Pass / Skip Turn
+      if (e.code === 'KeyQ') {
+        const engine = engineRef.current;
+        if (engine && canControlActiveRef.current && activeWizardRef.current) {
+          engine.endTurn();
+          if (isOnlineMatch) {
+            emitActionPacket({ type: 'END_TURN', wizardId: activeWizardRef.current.id });
+          }
+        }
+      }
+
+      // Authentic `V`: Center Camera on Active Unit
+      if (e.code === 'KeyV') {
+        camRef.current.manualPan = false;
+      }
+
+      // Authentic `-` / `=`: Zoom Out / In
+      if (e.code === 'Minus') {
+        camRef.current.zoom = Math.max(0.65, camRef.current.zoom - 0.1);
+      } else if (e.code === 'Equal') {
+        camRef.current.zoom = Math.min(1.65, camRef.current.zoom + 0.1);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -831,7 +1054,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     if (!engine || !canControlActive || !activeWizard) return;
     engine.endTurn();
     if (isOnlineMatch) {
-      onBroadcastPacket({ type: 'END_TURN', wizardId: activeWizard.id });
+      emitActionPacket({ type: 'END_TURN', wizardId: activeWizard.id });
     }
   };
 
@@ -839,21 +1062,24 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     const engine = engineRef.current;
     if (!engine || !canControlActive || !activeWizard) return;
     if (engine.upgradeFamiliar(activeWizard.id) && isOnlineMatch) {
-      onBroadcastPacket({ type: 'UPGRADE_FAMILIAR', wizardId: activeWizard.id });
+      emitActionPacket({ type: 'UPGRADE_FAMILIAR', wizardId: activeWizard.id });
     }
   };
 
   const handleSurrender = () => {
+    if (isSpectator) return;
     const engine = engineRef.current;
     if (!engine || !activeWizard) return;
     const targetWiz =
-      activeWizard.controller === 'human'
+      activeWizard.controller === 'human' && (!isOnlineMatch || !activeWizard.peerId || activeWizard.peerId === myPeerId)
         ? activeWizard
-        : snapshot?.wizards.find((w) => w.alive && w.controller === 'human');
+        : snapshot?.wizards.find(
+            (w) => w.alive && w.controller === 'human' && (!isOnlineMatch || !w.peerId || w.peerId === myPeerId)
+          );
     if (!targetWiz) return;
     engine.surrenderWizard(targetWiz.id);
     if (isOnlineMatch) {
-      onBroadcastPacket({ type: 'SURRENDER', wizardId: targetWiz.id });
+      emitActionPacket({ type: 'SURRENDER', wizardId: targetWiz.id });
     }
   };
 
@@ -871,7 +1097,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         camRef.current.y = target.y;
       }
       if (isOnlineMatch) {
-        onBroadcastPacket({ type: 'SELECT_UNIT', wizardId: activeWizard.id, unitId });
+        emitActionPacket({ type: 'SELECT_UNIT', wizardId: activeWizard.id, unitId });
       }
     }
   };
@@ -883,8 +1109,9 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     engine.emitSnapshot();
   };
 
-  const activeBook = activeWizard?.familiarBookId
-    ? bookById.get(activeWizard.familiarBookId) ?? null
+  const displayWizard = hudWizard ?? activeWizard;
+  const activeBook = displayWizard?.familiarBookId
+    ? bookById.get(displayWizard.familiarBookId) ?? null
     : null;
   const ownedMinions = useMemo(
     () =>
@@ -901,6 +1128,11 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     [snapshot, activeWizard, ownedMinions]
   );
   const displaySpell = hoveredHotbarSpell ?? (snapshot ? spellById.get(snapshot.selectedSpellId) ?? null : null);
+  const hoveredCheck = useMemo(() => {
+    if (!hoveredHotbarSpell || !displayWizard || !engineRef.current) return null;
+    return engineRef.current.canWizardCastSpell(displayWizard, hoveredHotbarSpell.id);
+  }, [hoveredHotbarSpell, displayWizard, snapshot]);
+  const windNorm = snapshot && snapshot.windEnabled ? Math.max(-1, Math.min(1, snapshot.wind / 0.12)) : 0;
 
   return (
     <div className="arena-shell">
@@ -916,14 +1148,16 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         onContextMenu={(e) => e.preventDefault()}
       />
 
-      {/* Top HUD Overlay (matches screenshot 4) */}
+      {/* Top HUD Overlay: Player Roster, Turn/Wind Instrument & Utility Controls */}
       {snapshot && (
         <div className="arena-top-hud">
-          {/* Top-Left: Active Wizard HP/Shield Cards (with Combined Tower HP) */}
+          {/* Top-Left: Wizard HP/Shield Cards with Visual Bars */}
           <div className="arena-wizards-strip">
             {snapshot.wizards.map((w) => {
               const isTurn = w.id === snapshot.activeWizardId;
               const shelter = findShelteringTower(w, snapshot.towers);
+              const hpPct = Math.max(0, Math.min(100, (w.hp / Math.max(1, w.maxHp)) * 100));
+              const hpColor = hpPct > 50 ? '#22c55e' : hpPct > 25 ? '#facc15' : '#ef4444';
               const combinedHp = shelter ? w.hp + shelter.hp : w.hp;
               return (
                 <div
@@ -945,40 +1179,62 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                         borderRadius: '50%',
                         background: w.color,
                         display: 'inline-block',
+                        flexShrink: 0,
                       }}
                     />
-                    {w.name}
+                    <span>{w.name}</span>
                     {w.mountedName && (
                       <span className="arena-mount-tag">[{w.mountedName}]</span>
                     )}
-                  </div>
-                  <div className="arena-wiz-bars">
-                    <span className="arena-hp-badge">
-                      {shelter ? `${combinedHp} (${w.hp}+${shelter.hp})` : `${w.hp}/${w.maxHp}`}
+                    <span className="arena-hp-badge" style={{ marginLeft: 'auto' }}>
+                      {shelter ? `${combinedHp}` : `${w.hp}`}
+                      {w.shield > 0 && <span className="arena-shield-badge"> +{w.shield}</span>}
                     </span>
+                  </div>
+                  <div className="arena-hp-track">
+                    <div
+                      className="arena-hp-fill"
+                      style={{ width: `${hpPct}%`, background: hpColor }}
+                    />
                     {w.shield > 0 && (
-                      <span className="arena-shield-badge">+{w.shield}</span>
+                      <div
+                        className="arena-shield-fill"
+                        style={{ width: `${Math.min(100, w.shield)}%` }}
+                      />
                     )}
                   </div>
+                  {shelter && (
+                    <div className="arena-hp-track" style={{ height: 3, marginTop: 2 }}>
+                      <div
+                        className="arena-tower-fill"
+                        style={{
+                          width: `${Math.max(5, Math.min(100, (shelter.hp / Math.max(1, shelter.maxHp)) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
 
-          {/* Top-Center: Turn Counter, Timer, Delay, Countdown Bank & Wind */}
+          {/* Top-Center: Turn Counter, Timer, Delay, Countdown Bank & Visual Bidirectional Wind Gauge */}
           <div className="arena-clock-box">
             <div
               className="arena-turn-num"
               title={`Round ${snapshot.turnNumber} of ${snapshot.maxTurns} (Hard Draw at Turn ${snapshot.maxTurns})`}
             >
-              T{snapshot.turnNumber}/{snapshot.maxTurns}
+              Turn {snapshot.turnNumber}/{snapshot.maxTurns}
             </div>
             {snapshot.turnDelayRemainingSeconds > 0 ? (
               <div className="arena-delay-badge" title="Turn-Start Grace Delay">
                 DELAY {snapshot.turnDelayRemainingSeconds}s
               </div>
             ) : (
-              <div className="arena-timer-num" title="Base Turn Seconds Remaining">
+              <div
+                className={`arena-timer-num ${snapshot.timeLeftSeconds <= 5 ? 'is-urgent' : ''}`}
+                title="Base Turn Seconds Remaining"
+              >
                 {snapshot.timeLeftSeconds}s
               </div>
             )}
@@ -990,13 +1246,35 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                 Bank {snapshot.countdownBankSeconds}s
               </div>
             )}
-            <div className="arena-wind-pill" title={snapshot.windEnabled ? 'Wind Acceleration' : 'Wind Disabled'}>
-              <Wind size={13} />
-              <span>
-                {snapshot.windEnabled
-                  ? `${snapshot.wind >= 0 ? '→' : '←'} ${Math.abs(Math.round(snapshot.wind * 1000))}`
-                  : 'Off'}
-              </span>
+            <div
+              className="arena-wind-meter"
+              title={
+                snapshot.windEnabled
+                  ? `Wind: ${snapshot.wind >= 0 ? 'Right' : 'Left'} ${Math.abs(Math.round(snapshot.wind * 1000))}`
+                  : 'Wind Disabled'
+              }
+            >
+              <Wind size={13} color="#7dd3fc" />
+              {snapshot.windEnabled ? (
+                <>
+                  <div className="arena-wind-track">
+                    <div className="arena-wind-center-tick" />
+                    <div
+                      className="arena-wind-fill"
+                      style={
+                        windNorm >= 0
+                          ? { left: '50%', width: `${windNorm * 50}%` }
+                          : { right: '50%', width: `${Math.abs(windNorm) * 50}%` }
+                      }
+                    />
+                  </div>
+                  <span className="arena-wind-val">
+                    {snapshot.wind >= 0 ? '→' : '←'} {Math.abs(Math.round(snapshot.wind * 1000))}
+                  </span>
+                </>
+              ) : (
+                <span className="arena-wind-val" style={{ opacity: 0.65 }}>Calm</span>
+              )}
             </div>
             {snapshot.zeroShieldActive && (
               <span className="game-badge warn" title="Zero Shield: No offensive spells on Turn 1">
@@ -1019,10 +1297,55 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                 ARMAGEDDON
               </span>
             )}
+            {isSpectator && (
+              <span className="spectator-banner" title="Read-only Spectator mode — press C/N to cycle units">
+                <Eye size={12} />
+                SPECTATING
+              </span>
+            )}
+            {spectators.length > 0 && (
+              <span className="game-badge" title={`Spectators: ${spectators.map((s) => s.name).join(', ')}`}>
+                <Eye size={11} style={{ marginRight: 3 }} />
+                {spectators.length}
+              </span>
+            )}
+            {isOnlineMatch && syncStats && (
+              <span
+                className={`sync-badge ${syncStats.resyncsApplied > 0 || syncStats.resyncsSent > 0 ? 'is-resynced' : ''}`}
+                title={syncStats.lastStatusText}
+              >
+                <CheckCircle2 size={11} />
+                {syncStats.resyncsApplied > 0
+                  ? `Resynced ×${syncStats.resyncsApplied}`
+                  : syncStats.lastVerifiedTurn > 0
+                    ? `Sync T${syncStats.lastVerifiedTurn}`
+                    : 'Lockstep'}
+              </span>
+            )}
           </div>
 
-          {/* Top-Right: Camera Reset, Surrender, Exit */}
+          {/* Top-Right: Chat, Log, Camera Reset [V], Settings, Lobby & Safe Surrender */}
           <div className="arena-top-controls">
+            {onSendChat && (
+              <button
+                type="button"
+                className={`game-btn game-btn-sm ${chatOpen ? 'game-btn-primary' : ''}`}
+                onClick={() => setChatOpen((v) => !v)}
+                title="Toggle In-Match Chat"
+              >
+                <MessageSquare size={13} />
+                Chat
+              </button>
+            )}
+            <button
+              type="button"
+              className={`game-btn game-btn-sm ${showLog ? 'game-btn-primary' : ''}`}
+              onClick={() => setShowLog((v) => !v)}
+              title="Toggle Combat Log"
+            >
+              <ScrollText size={13} />
+              Log
+            </button>
             <button
               type="button"
               className="game-btn game-btn-sm"
@@ -1030,7 +1353,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                 camRef.current.manualPan = false;
                 camRef.current.zoom = 1.0;
               }}
-              title="Re-center camera on active wizard"
+              title="Re-center camera on active wizard [V]"
             >
               <Crosshair size={13} />
               Center
@@ -1043,117 +1366,214 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
             >
               <Settings size={13} />
             </button>
-            <button
-              type="button"
-              className="game-btn game-btn-sm game-btn-danger"
-              onClick={handleSurrender}
-              disabled={snapshot.phase === 'finished'}
-            >
-              <Flag size={13} />
-              Surrender
-            </button>
             <button type="button" className="game-btn game-btn-sm" onClick={onExitToSetup}>
-              Lobby / Setup
+              {isSpectator ? 'Leave' : 'Lobby'}
             </button>
+            {!isSpectator && (
+              <>
+                <span className="arena-top-divider" />
+                {confirmSurrender ? (
+                  <button
+                    type="button"
+                    className="game-btn game-btn-sm game-btn-danger"
+                    onClick={() => {
+                      setConfirmSurrender(false);
+                      handleSurrender();
+                    }}
+                    onMouseLeave={() => setConfirmSurrender(false)}
+                    disabled={snapshot.phase === 'finished'}
+                    title="Click again to confirm surrender"
+                  >
+                    <Flag size={13} />
+                    Confirm?
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="game-btn game-btn-sm"
+                    style={{ color: '#fca5a5', borderColor: '#7f1d1d' }}
+                    onClick={() => setConfirmSurrender(true)}
+                    disabled={snapshot.phase === 'finished'}
+                    title="Surrender current match"
+                  >
+                    <Flag size={13} />
+                    Surrender
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
       )}
 
-      {/* Bottom HUD: Crimson-Gold 16-Slot Spell Hotbar (Left) + Minimap (Right) */}
-      {snapshot && activeWizard && (
-        <div className="arena-bottom-hud">
-          <div className="arena-bottom-left">
-            {/* Collapsible Combat Log */}
-            {showLog && (
-              <div className="arena-combat-log">
-                {snapshot.logs.slice(0, 6).map((entry) => (
-                  <div key={entry.id} className={`arena-log-line tone-${entry.tone}`}>
-                    <strong>[T{entry.turn}]</strong> {entry.text}
-                  </div>
-                ))}
+      {/* Collapsible Multi-Channel In-Match Chat Drawer */}
+      {chatOpen && onSendChat && (
+        <div className="arena-chat-drawer">
+          <div className="lobby-chat-messages" style={{ maxHeight: 150 }}>
+            {chatMessages.slice(-20).map((msg) => (
+              <div key={msg.id} className={`chat-line ${msg.system ? 'is-system' : ''}`}>
+                {msg.channel && <span className="chat-channel-tag">[{msg.channel}]</span>}{' '}
+                {!msg.system && <strong className="chat-sender">{msg.sender}: </strong>}
+                <span>{msg.text}</span>
               </div>
-            )}
+            ))}
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!arenaChatInput.trim()) return;
+              onSendChat(arenaChatInput.trim(), arenaChatChannel);
+              setArenaChatInput('');
+            }}
+            style={{ display: 'flex', gap: 5, alignItems: 'center' }}
+          >
+            <select
+              className="game-select-sm"
+              value={arenaChatChannel}
+              onChange={(e) => setArenaChatChannel(e.target.value as ChatChannel)}
+            >
+              <option value="game">Game</option>
+              <option value="team">Team</option>
+              <option value="spectator">Spectator</option>
+            </select>
+            <input
+              type="text"
+              className="lobby-chat-input"
+              placeholder="Send message..."
+              value={arenaChatInput}
+              onChange={(e) => setArenaChatInput(e.target.value)}
+              maxLength={140}
+            />
+            <button type="submit" className="game-btn game-btn-sm">
+              <Send size={12} />
+            </button>
+          </form>
+        </div>
+      )}
 
-            {/* Aim Mode Status, Bomb Fuse Chips & Action Controls */}
-            <div className="arena-action-strip">
-              <div className="arena-aim-hint">
-                {displaySpell?.spellType === 'Arrow' && !arrowTargetSet ? (
-                  <span style={{ color: '#fb923c', fontWeight: 700 }}>
-                    Step 1: Click Target · Step 2: Hold LMB to Fire
-                  </span>
-                ) : displaySpell?.spellType === 'Bomb' ? (
-                  <span style={{ color: '#fca5a5', fontWeight: 700 }}>
-                    Hold LMB to Throw · RMB Cancel
-                  </span>
-                ) : (
-                  <span>
-                    Hold LMB Charge · RMB Cancel · {altExtendActive ? 'ALT EXTEND ON' : 'Alt Extend'} · Z/X Walk · Backspace/Enter Jump
-                  </span>
-                )}
-              </div>
-
-              {displaySpell?.spellType === 'Bomb' && (
-                <div className="arena-fuse-pills" title="Bomb Fuse (Keys 1-5)">
-                  <span>Fuse:</span>
-                  {[1, 2, 3, 4, 5].map((sec) => (
-                    <button
-                      key={sec}
-                      type="button"
-                      className={`opt-chip ${bombFuseSeconds === sec ? 'is-selected' : ''}`}
-                      style={{ padding: '1px 6px', fontSize: '0.68rem' }}
-                      onClick={() => setBombFuseSeconds(sec)}
-                    >
-                      {sec}s
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {displaySpell && (
-                <span className="arena-spell-banner">
-                  <strong>{displaySpell.name}</strong> ({displaySpell.spellType})
-                  {displaySpell.damage ? ` · ${displaySpell.damage}` : ''}
-                </span>
-              )}
-
-              <div style={{ display: 'flex', gap: 6, marginLeft: 'auto' }}>
-                {activeBook && (
-                  <button
-                    type="button"
-                    className="game-btn game-btn-sm"
-                    disabled={
-                      !canControlActive ||
-                      activeWizard.familiarLevel >= 5 ||
-                      activeWizard.hp <= 20
-                    }
-                    onClick={handleUpgradeFamiliar}
-                    title={`Level ${activeBook.familiar.name} (-20 HP)`}
-                  >
-                    <Sparkles size={12} />
-                    {activeBook.familiar.name} Lv{activeWizard.familiarLevel} (-20 HP)
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="game-btn game-btn-sm"
-                  disabled={!canControlActive}
-                  onClick={handlePassTurn}
-                >
-                  <SkipForward size={12} />
-                  Pass Turn
-                </button>
-                <button
-                  type="button"
-                  className="game-btn game-btn-sm"
-                  onClick={() => setShowLog((v) => !v)}
-                >
-                  {showLog ? 'Hide Log' : 'Show Log'}
-                </button>
-              </div>
+      {/* Collapsible Floating Combat Log (Bottom-Left) */}
+      {snapshot && showLog && (
+        <div className="arena-combat-log">
+          {snapshot.logs.slice(0, 5).map((entry) => (
+            <div key={entry.id} className={`arena-log-line tone-${entry.tone}`}>
+              <strong>[T{entry.turn}]</strong> {entry.text}
             </div>
+          ))}
+        </div>
+      )}
+
+      {/* Bottom HUD: Centered Compact Crimson-Gold Spellbook Bar + Bottom-Right Minimap */}
+      {snapshot && displayWizard && (
+        <div className="arena-bottom-hud">
+          <div className="arena-bottom-spacer" />
+
+          <div className="arena-spell-dock">
+            {/* Hover Rich Spell / Familiar Tooltip */}
+            {hoveredFamiliar && activeBook ? (
+              <div className="arena-spell-tooltip">
+                <div className="arena-tooltip-head">
+                  <strong style={{ color: activeBook.accentColor }}>{activeBook.familiar.name}</strong>
+                  <span className="game-badge gold">Familiar Lv {displayWizard.familiarLevel}/5</span>
+                </div>
+                <p className="arena-tooltip-desc">{activeBook.familiar.passiveEffect}</p>
+                <div className="arena-tooltip-meta">
+                  <span>Click Familiar orb to empower (-20 HP)</span>
+                </div>
+              </div>
+            ) : hoveredHotbarSpell ? (
+              <div className="arena-spell-tooltip">
+                <div className="arena-tooltip-head">
+                  <strong>{hoveredHotbarSpell.name}</strong>
+                  <span className="game-badge">{hoveredHotbarSpell.spellType} · Lv {hoveredHotbarSpell.tier}</span>
+                  {hoveredHotbarSpell.damage && (
+                    <span className="game-badge warn">{hoveredHotbarSpell.damage}</span>
+                  )}
+                  {hoveredHotbarSpell.healing && (
+                    <span className="game-badge" style={{ color: '#4ade80' }}>{hoveredHotbarSpell.healing}</span>
+                  )}
+                </div>
+                <p className="arena-tooltip-desc">{hoveredHotbarSpell.description}</p>
+                <div className="arena-tooltip-meta">
+                  <span>Uses: {hoveredHotbarSpell.charges}</span>
+                  <span>Cooldown: {hoveredHotbarSpell.cooldown}</span>
+                  {hoveredCheck && !hoveredCheck.ok && hoveredCheck.reason && (
+                    <span style={{ color: '#fca5a5', fontWeight: 700 }}>{hoveredCheck.reason}</span>
+                  )}
+                </div>
+              </div>
+            ) : showControlsHelp ? (
+              <div className="arena-spell-tooltip arena-controls-popover">
+                <div className="arena-tooltip-head">
+                  <strong style={{ color: '#ffd447' }}>Arcanists Match Controls</strong>
+                </div>
+                <div className="arena-controls-grid">
+                  <span><strong>Z / X</strong> Walk Left / Right</span>
+                  <span><strong>F</strong> Flip Facing In Place</span>
+                  <span><strong>Shift / Bksp</strong> High Jump (Fly Up)</span>
+                  <span><strong>Ctrl / Enter</strong> Long Jump (Fly Down / Dismount)</span>
+                  <span><strong>LMB Hold</strong> Charge Ball / Bomb / Arrow</span>
+                  <span><strong>LMB Click</strong> Fire Bolt Immediately / Target</span>
+                  <span><strong>Alt + Aim</strong> Extend Shot Outward</span>
+                  <span><strong>1–5 (Bomb)</strong> Fuse · <strong>1–0</strong> Spell Slot</span>
+                  <span><strong>Arrows / RMB Drag</strong> Pan Camera</span>
+                  <span><strong>V</strong> Center · <strong>C</strong> Cycle Minion · <strong>Q</strong> Pass</span>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Minimal Context Pill — ONLY rendered when actively relevant */}
+            {snapshot.phase === 'resolving' ? (
+              <div className="arena-context-pill">
+                <Sparkles size={12} color="#ffd447" />
+                <span>Resolving Spell...</span>
+              </div>
+            ) : !canControlActive && snapshot.phase === 'aiming' && activeWizard ? (
+              <div className="arena-context-pill">
+                <span>{activeWizard.name}&apos;s Turn...</span>
+              </div>
+            ) : canControlActive && snapshot.phase === 'aiming' ? (
+              (displaySpell?.spellType === 'Bomb' ||
+                (displaySpell?.spellType === 'Arrow' && !arrowTargetSet) ||
+                displaySpell?.spellType === 'Bolt' ||
+                altExtendActive) && (
+                <div className="arena-context-pill">
+                  {displaySpell?.spellType === 'Arrow' && !arrowTargetSet && (
+                    <span style={{ color: '#fb923c', fontWeight: 700 }}>
+                      Step 1: Click Target · Step 2: Hold LMB to Fire
+                    </span>
+                  )}
+                  {displaySpell?.spellType === 'Bolt' && (
+                    <span style={{ color: '#7dd3fc', fontWeight: 700 }}>
+                      Click to Fire Bolt Immediately
+                    </span>
+                  )}
+                  {displaySpell?.spellType === 'Bomb' && (
+                    <div className="arena-fuse-pills" title="Bomb Fuse (Keys 1-5)">
+                      <span>Bomb Fuse:</span>
+                      {[1, 2, 3, 4, 5].map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          className={`opt-chip ${bombFuseSeconds === sec ? 'is-selected' : ''}`}
+                          style={{ padding: '1px 6px', fontSize: '0.68rem' }}
+                          onClick={() => setBombFuseSeconds(sec)}
+                        >
+                          {sec}s
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {altExtendActive && (
+                    <span className="game-badge" style={{ color: '#38bdf8' }}>
+                      ALT EXTEND ACTIVE
+                    </span>
+                  )}
+                </div>
+              )
+            ) : null}
 
             {/* Unit Switcher & Minion Cap Strip (C / N cycling) */}
-            {ownedMinions.length > 0 && (
+            {ownedMinions.length > 0 && canControlActive && activeWizard && (
               <div className="arena-unit-switcher" aria-label="Controllable Units">
                 <span className="arena-minion-cap">
                   Minions {snapshot.activeMinionCount}/{snapshot.maxMinionCap}
@@ -1181,8 +1601,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
               </div>
             )}
 
-            {/* Iconic Crimson-and-Gold Spellbook Hotbar (or Active Minion 1-4 Ability Bar) */}
-            {selectedMinion ? (
+            {/* Iconic Crimson-and-Gold Spellbook Hotbar (Always Shows Local Player's Own Book) */}
+            {selectedMinion && canControlActive && activeWizard ? (
               <div className="arena-crimson-hotbar arena-minion-hotbar" aria-label="Minion Ability Bar">
                 <div className="arena-minion-badge-pill">
                   <strong>{selectedMinion.name}</strong>
@@ -1222,60 +1642,107 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                   style={{ marginLeft: 'auto' }}
                   onClick={() => handleSelectUnit(activeWizard.id)}
                 >
-                  Back to Arcanist [C]
+                  Arcanist [C]
                 </button>
               </div>
             ) : (
-            <div className="arena-crimson-hotbar" aria-label="In-Match Spell Hotbar">
-              {activeBook && (
-                <div className="arena-familiar-orb" title={`${activeBook.familiar.name} Lv ${activeWizard.familiarLevel}`}>
-                  <FamiliarSprite book={activeBook} size={28} />
-                  <span>Lv{activeWizard.familiarLevel}</span>
-                </div>
-              )}
-
-              {[...activeWizard.spellIds, ...activeWizard.familiarSpells].map((sid) => {
-                const spell = spellById.get(sid);
-                const cfg = engineRef.current?.combatById.get(sid);
-                if (!spell || !cfg) return null;
-
-                const book = bookById.get(spell.bookId);
-                const check = engineRef.current?.canWizardCastSpell(activeWizard, sid) ?? {
-                  ok: false,
-                };
-                const used = activeWizard.chargesUsed[sid] ?? 0;
-                const remCharges =
-                  settings.sandbox || cfg.maxCharges < 0
-                    ? null
-                    : Math.max(0, cfg.maxCharges - used);
-                const cd = activeWizard.cooldowns[sid] ?? 0;
-                const isSelected = snapshot.selectedSpellId === sid;
-
-                return (
+              <div
+                className={`arena-crimson-hotbar ${!canControlActive ? 'is-waiting-turn' : ''}`}
+                aria-label="In-Match Spell Hotbar"
+              >
+                {activeBook && (
                   <button
-                    key={sid}
                     type="button"
-                    className={`arena-hotbar-btn ${isSelected ? 'is-selected' : ''} ${
-                      !check.ok ? 'is-disabled' : ''
-                    }`}
-                    onClick={() => handleSelectSpell(sid)}
-                    onMouseEnter={() => setHoveredHotbarSpell(spell)}
-                    onMouseLeave={() => setHoveredHotbarSpell(null)}
-                    title={check.ok ? `${spell.name} — Click to select` : `${spell.name}: ${check.reason}`}
+                    className="arena-familiar-orb"
+                    disabled={
+                      !canControlActive ||
+                      displayWizard.familiarLevel >= 5 ||
+                      displayWizard.hp <= 20
+                    }
+                    onClick={handleUpgradeFamiliar}
+                    onMouseEnter={() => setHoveredFamiliar(true)}
+                    onMouseLeave={() => setHoveredFamiliar(false)}
+                    title={`${activeBook.familiar.name} Lv ${displayWizard.familiarLevel} — Click to upgrade (-20 HP)`}
                   >
-                    <SpellSigilIcon
-                      spell={spell}
-                      accentColor={book?.accentColor ?? '#8b5cf6'}
-                      size={30}
-                    />
-                    {remCharges !== null && (
-                      <span className="hotbar-charge-tag">{remCharges}</span>
-                    )}
-                    {cd > 0 && <span className="hotbar-cd-overlay">{cd}t</span>}
+                    <FamiliarSprite book={activeBook} size={26} />
+                    <span>Lv{displayWizard.familiarLevel}</span>
                   </button>
-                );
-              })}
-            </div>
+                )}
+
+                {[...displayWizard.spellIds, ...displayWizard.familiarSpells].map((sid, idx) => {
+                  const spell = spellById.get(sid);
+                  const cfg = engineRef.current?.combatById.get(sid);
+                  if (!spell || !cfg) return null;
+
+                  const book = bookById.get(spell.bookId);
+                  const check = engineRef.current?.canWizardCastSpell(displayWizard, sid) ?? {
+                    ok: false,
+                  };
+                  const used = displayWizard.chargesUsed[sid] ?? 0;
+                  const remCharges =
+                    settings.sandbox || cfg.maxCharges < 0
+                      ? null
+                      : Math.max(0, cfg.maxCharges - used);
+                  const cd = displayWizard.cooldowns[sid] ?? 0;
+                  const isSelected = snapshot.selectedSpellId === sid;
+                  const keyLabel = idx < 9 ? `${idx + 1}` : idx === 9 ? '0' : null;
+                  const tier3Casts = !settings.sandbox && spell.tier === 3
+                    ? displayWizard.bookCastCounts[spell.bookId] ?? 0
+                    : null;
+
+                  return (
+                    <button
+                      key={sid}
+                      type="button"
+                      className={`arena-hotbar-btn ${isSelected ? 'is-selected' : ''} ${
+                        !check.ok ? 'is-disabled' : ''
+                      }`}
+                      onClick={() => handleSelectSpell(sid)}
+                      onMouseEnter={() => setHoveredHotbarSpell(spell)}
+                      onMouseLeave={() => setHoveredHotbarSpell(null)}
+                      title={check.ok ? `${spell.name} — Click to select` : `${spell.name}: ${check.reason}`}
+                    >
+                      <SpellSigilIcon
+                        spell={spell}
+                        accentColor={book?.accentColor ?? '#8b5cf6'}
+                        size={28}
+                      />
+                      {keyLabel && <span className="arena-hotbar-key">{keyLabel}</span>}
+                      {remCharges !== null && (
+                        <span className="hotbar-charge-tag">{remCharges}</span>
+                      )}
+                      {cd > 0 ? (
+                        <span className="hotbar-cd-overlay">{cd}t</span>
+                      ) : tier3Casts !== null && tier3Casts < 5 ? (
+                        <span className="hotbar-cd-overlay" style={{ fontSize: '0.58rem', color: '#fde047' }}>
+                          {tier3Casts}/5
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+
+                <div className="arena-hotbar-actions">
+                  <button
+                    type="button"
+                    className="game-btn game-btn-sm"
+                    disabled={!canControlActive}
+                    onClick={handlePassTurn}
+                    title="Pass Turn [Q]"
+                  >
+                    <SkipForward size={12} />
+                    Pass
+                  </button>
+                  <button
+                    type="button"
+                    className={`game-btn game-btn-sm ${showControlsHelp ? 'game-btn-primary' : ''}`}
+                    onClick={() => setShowControlsHelp((v) => !v)}
+                    title="Keyboard & Aiming Controls Reference"
+                  >
+                    <HelpCircle size={12} />
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
@@ -1283,8 +1750,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           <div className="arena-minimap-frame">
             <canvas
               ref={minimapRef}
-              width={216}
-              height={122}
+              width={204}
+              height={114}
               className="arena-minimap-canvas"
               onMouseDown={handleMinimapClick}
               onMouseMove={(e) => {

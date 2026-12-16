@@ -582,12 +582,21 @@ export function deleteMatchScheme(id: string): MatchScheme[] {
 }
 
 export function loadRoomCodeFromUrl(): string | null {
+  return loadRoomJoinIntentFromUrl()?.roomCode ?? null;
+}
+
+export function loadRoomJoinIntentFromUrl(): {
+  roomCode: string;
+  role: 'player' | 'spectator';
+} | null {
   try {
     const hash = window.location.hash || '';
     if (!hash.includes('room=')) return null;
     const params = new URLSearchParams(hash.replace(/^#/, ''));
     const code = params.get('room')?.trim().toUpperCase();
-    return code || null;
+    if (!code) return null;
+    const role = params.get('role') === 'spectator' ? 'spectator' : 'player';
+    return { roomCode: code, role };
   } catch {
     return null;
   }
@@ -596,6 +605,11 @@ export function loadRoomCodeFromUrl(): string | null {
 export function createRoomInviteUrl(roomCode: string): string {
   const baseUrl = `${window.location.origin}${window.location.pathname}`;
   return `${baseUrl}#room=${roomCode}`;
+}
+
+export function createSpectateInviteUrl(roomCode: string): string {
+  const baseUrl = `${window.location.origin}${window.location.pathname}`;
+  return `${baseUrl}#room=${roomCode}&role=spectator`;
 }
 
 export function generateRoomCode(): string {

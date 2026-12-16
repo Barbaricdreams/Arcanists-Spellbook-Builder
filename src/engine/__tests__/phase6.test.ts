@@ -128,14 +128,16 @@ describe('Phase 6: Full Match Options, AI v2, Replays & Progression', () => {
     expect(eng.canWizardCastSpell(p1, 'arcane-gate').ok).toBe(true);
 
     // P1 teleports on Turn 0 (free — no charge spent)
-    expect(eng.castSpell(p1.id, 'arcane-gate', 0, 50, 360, eng.waterY - 120)).toBe(true);
+    const p1Y = Math.max(40, (eng.terrain.findGroundY(360, 20) ?? 300) - 20);
+    expect(eng.castSpell(p1.id, 'arcane-gate', 0, 50, 360, p1Y)).toBe(true);
     expect(p1.chargesUsed['arcane-gate'] ?? 0).toBe(0);
     for (let f = 0; f < 40; f++) eng.stepAccumulated(FIXED_DT);
 
     // P2 teleports on Turn 0
     const p2 = eng.getActiveWizard()!;
     expect(p2.id).not.toBe(p1.id);
-    expect(eng.castSpell(p2.id, 'arcane-gate', 0, 50, 960, eng.waterY - 120)).toBe(true);
+    const p2Y = Math.max(40, (eng.terrain.findGroundY(960, 20) ?? 300) - 20);
+    expect(eng.castSpell(p2.id, 'arcane-gate', 0, 50, 960, p2Y)).toBe(true);
     for (let f = 0; f < 40; f++) eng.stepAccumulated(FIXED_DT);
 
     // Turn 1 starts: Watchtower spawns for non-first player, Zero Shield locks offense
@@ -163,7 +165,7 @@ describe('Phase 6: Full Match Options, AI v2, Replays & Progression', () => {
     const p1 = ntpsEng.wizards[0];
     expect(ntpsEng.canWizardCastSpell(p1, 'fire-ball').ok).toBe(false);
     // P1 is restricted to the left half
-    expect(ntpsEng.castSpell(p1.id, 'arcane-gate', 0, 50, 1450, ntpsEng.waterY - 100)).toBe(true);
+    expect(ntpsEng.castSpell(p1.id, 'arcane-gate', 0, 50, 1450, 140)).toBe(true);
     expect(p1.x).toBeLessThanOrEqual(ntpsEng.terrain.width / 2);
     expect(p1.chargesUsed['arcane-gate'] ?? 0).toBe(0);
 

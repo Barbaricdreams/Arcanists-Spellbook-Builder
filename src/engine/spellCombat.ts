@@ -50,6 +50,7 @@ export interface SpellCombatConfig {
   hpCost: number;
   boltIntervalFrames: number;
   arrowTurnRadius: number;
+  maxRange: number;
   special: string | null;
 }
 
@@ -440,6 +441,24 @@ export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
       archetype === 'personal-melee' ||
       archetype === 'arena');
 
+  const SHORT_RANGE_TARGETED = new Set([
+    'blink',
+    'faerie-jump',
+    'frost-leap',
+    'rock-slab',
+    'vine-bridge',
+    'stepping-stone',
+    'sandbag',
+    'monolith',
+    'pyramid',
+    'forest-seed',
+    'flame-wall',
+    'abduction',
+    'recall-device',
+    'christmas-tree',
+  ]);
+  const maxRange = archetype.startsWith('targeted') && SHORT_RANGE_TARGETED.has(id) ? 360 : Infinity;
+
   return {
     spell,
     archetype,
@@ -470,6 +489,7 @@ export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
     hpCost,
     boltIntervalFrames,
     arrowTurnRadius,
+    maxRange,
     special,
   };
 }

@@ -96,6 +96,8 @@ export class TerrainEngine {
     );
 
     if (ctx) {
+      const vRng = mulberry32((seed ^ 0x7f4a7c15) >>> 0);
+
       // 1. Dark outer outline silhouette
       ctx.fillStyle = palette.outlineColor;
       for (const b of blobs) {
@@ -107,8 +109,11 @@ export class TerrainEngine {
         ctx.fillRect(r.x - r.w / 2 - 4, r.y - r.h / 2 - 4, r.w + 8, r.h + 8);
       }
 
-      // 2. Main stone/earth body
-      ctx.fillStyle = palette.fillMain;
+      // 2. Main stone/earth body with vertical sunlit-to-bedrock gradient
+      const bodyGrad = ctx.createLinearGradient(0, height * 0.15, 0, height);
+      bodyGrad.addColorStop(0, palette.fillMain);
+      bodyGrad.addColorStop(1, palette.fillDark);
+      ctx.fillStyle = bodyGrad;
       for (const b of blobs) {
         ctx.beginPath();
         ctx.ellipse(b.x, b.y, b.rx, b.ry, 0, 0, Math.PI * 2);
@@ -118,48 +123,212 @@ export class TerrainEngine {
         ctx.fillRect(r.x - r.w / 2, r.y - r.h / 2, r.w, r.h);
       }
 
-      // 2b. Scenic destructible landmarks (pillars, crystals, trees, tombstones)
+      // 2b. Hand-crafted destructible landmarks (trees, crystals, tombstones, pillars, coral, spires)
       for (const lm of landmarks) {
         ctx.save();
         if (lm.kind === 'crystal') {
-          ctx.fillStyle = palette.crustColor;
+          const cg = ctx.createLinearGradient(lm.x - 10, lm.y - lm.h, lm.x + 10, lm.y + 8);
+          cg.addColorStop(0, '#f5d0fe');
+          cg.addColorStop(0.5, palette.crustColor);
+          cg.addColorStop(1, palette.fillDark);
+          ctx.fillStyle = cg;
           ctx.strokeStyle = palette.outlineColor;
           ctx.lineWidth = 2;
+          // Center tall crystal + flanking shards
           ctx.beginPath();
-          ctx.moveTo(lm.x - 10, lm.y + 8);
+          ctx.moveTo(lm.x - 11, lm.y + 8);
+          ctx.lineTo(lm.x - 6, lm.y - lm.h * 0.65);
           ctx.lineTo(lm.x, lm.y - lm.h);
-          ctx.lineTo(lm.x + 10, lm.y + 8);
+          ctx.lineTo(lm.x + 7, lm.y - lm.h * 0.6);
+          ctx.lineTo(lm.x + 11, lm.y + 8);
           ctx.closePath();
           ctx.fill();
           ctx.stroke();
+          // Specular ridge
+          ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(lm.x, lm.y - lm.h + 2);
+          ctx.lineTo(lm.x - 2, lm.y + 4);
+          ctx.stroke();
         } else if (lm.kind === 'tombstone') {
-          ctx.fillStyle = palette.fillDark;
+          ctx.fillStyle = palette.fillMain;
           ctx.strokeStyle = palette.outlineColor;
           ctx.lineWidth = 2;
-          ctx.fillRect(lm.x - 9, lm.y - lm.h, 18, lm.h + 6);
-          ctx.strokeRect(lm.x - 9, lm.y - lm.h, 18, lm.h + 6);
+          ctx.beginPath();
+          ctx.arc(lm.x, lm.y - lm.h + 9, 9, Math.PI, 0);
+          ctx.lineTo(lm.x + 9, lm.y + 6);
+          ctx.lineTo(lm.x - 9, lm.y + 6);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.strokeStyle = palette.fillDark;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(lm.x, lm.y - lm.h + 6);
+          ctx.lineTo(lm.x, lm.y - 4);
+          ctx.moveTo(lm.x - 4, lm.y - lm.h + 11);
+          ctx.lineTo(lm.x + 4, lm.y - lm.h + 11);
+          ctx.stroke();
+        } else if (lm.kind === 'pillar' || lm.kind === 'arch' || lm.kind === 'spire') {
+          ctx.fillStyle = palette.fillMain;
+          ctx.strokeStyle = palette.outlineColor;
+          ctx.lineWidth = 2;
+          ctx.fillRect(lm.x - 8, lm.y - lm.h, 16, lm.h + 6);
+          ctx.strokeRect(lm.x - 8, lm.y - lm.h, 16, lm.h + 6);
+          ctx.fillStyle = palette.crustColor;
+          ctx.fillRect(lm.x - 11, lm.y - lm.h - 4, 22, 6);
+          ctx.strokeRect(lm.x - 11, lm.y - lm.h - 4, 22, 6);
+        } else if (lm.kind === 'coral') {
+          ctx.strokeStyle = palette.crustColor;
+          ctx.lineWidth = 5;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(lm.x, lm.y + 6);
+          ctx.lineTo(lm.x, lm.y - lm.h);
+          ctx.moveTo(lm.x, lm.y - lm.h * 0.45);
+          ctx.lineTo(lm.x - 10, lm.y - lm.h * 0.8);
+          ctx.moveTo(lm.x, lm.y - lm.h * 0.6);
+          ctx.lineTo(lm.x + 10, lm.y - lm.h * 0.9);
+          ctx.stroke();
         } else if (lm.kind === 'tree') {
-          ctx.fillStyle = '#4a3219';
-          ctx.fillRect(lm.x - 4, lm.y - lm.h * 0.55, 8, lm.h * 0.6);
+          // Illustrated cartoon-fantasy oak/deciduous tree with flared root trunk & 3-tone canopy
+          const tw = 6;
+          const th = Math.max(24, lm.h * 0.92);
+          ctx.fillStyle = '#5a361a';
+          ctx.strokeStyle = palette.outlineColor;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(lm.x - tw * 1.15, lm.y + 8);
+          ctx.quadraticCurveTo(lm.x - tw * 0.5, lm.y - th * 0.3, lm.x - tw * 0.45, lm.y - th * 0.66);
+          ctx.lineTo(lm.x + tw * 0.45, lm.y - th * 0.66);
+          ctx.quadraticCurveTo(lm.x + tw * 0.5, lm.y - th * 0.3, lm.x + tw * 1.15, lm.y + 8);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          // Warm bark highlight strip
+          ctx.strokeStyle = '#85532c';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(lm.x - 1.5, lm.y + 4);
+          ctx.lineTo(lm.x - 1, lm.y - th * 0.58);
+          ctx.stroke();
+
+          // Underside canopy shadow puffs
+          const cy = lm.y - th * 0.78;
+          ctx.fillStyle = '#1f4d1a';
+          ctx.strokeStyle = palette.outlineColor;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(lm.x - 13, cy + 5, 13, 0, Math.PI * 2);
+          ctx.arc(lm.x + 13, cy + 5, 13, 0, Math.PI * 2);
+          ctx.arc(lm.x, cy + 8, 15, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          // Mid foliage canopy body
           ctx.fillStyle = palette.crustColor;
           ctx.beginPath();
-          ctx.arc(lm.x, lm.y - lm.h * 0.72, 16, 0, Math.PI * 2);
+          ctx.arc(lm.x - 11, cy, 13, 0, Math.PI * 2);
+          ctx.arc(lm.x + 11, cy, 13, 0, Math.PI * 2);
+          ctx.arc(lm.x, cy - 8, 16, 0, Math.PI * 2);
           ctx.fill();
+          ctx.stroke();
+
+          // Sunlit crown highlights
+          ctx.fillStyle = '#86efac';
+          ctx.globalAlpha = 0.5;
+          ctx.beginPath();
+          ctx.arc(lm.x - 4, cy - 11, 8, 0, Math.PI * 2);
+          ctx.arc(lm.x + 7, cy - 5, 6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
         }
         ctx.restore();
       }
 
-      // 3. Textured speckles & cobble pockets clipped inside terrain
+      // 3. Textured geological strata, masonry courses, veins & cobble pockets clipped inside terrain
       ctx.save();
       ctx.globalCompositeOperation = 'source-atop';
       for (let i = 0; i < 420; i++) {
         const sx = randRange(rng, 0, width);
         const sy = randRange(rng, height * 0.08, height);
         const sr = randRange(rng, 5, 19);
-        ctx.fillStyle = i % 3 === 0 ? palette.fillDark : 'rgba(255,255,255,0.06)';
+        const rot = randRange(rng, 0, Math.PI);
+        // Subtle translucent earth mottling (instead of harsh dark polka dots)
+        ctx.fillStyle = i % 3 === 0 ? 'rgba(0, 0, 0, 0.08)' : 'rgba(255, 245, 225, 0.045)';
         ctx.beginPath();
-        ctx.ellipse(sx, sy, sr * 1.2, sr * 0.85, randRange(rng, 0, Math.PI), 0, Math.PI * 2);
+        ctx.ellipse(sx, sy, sr * 1.1, sr * 0.48, rot, 0, Math.PI * 2);
         ctx.fill();
+      }
+
+      const isCitadel =
+        this.mapStyle === 'dark-fortress' ||
+        this.mapStyle === 'ghostly-halls' ||
+        this.mapStyle === 'sky-castles';
+      const isEnergyVein =
+        this.mapStyle === 'arcane-crystals' ||
+        this.mapStyle === 'space-nexus' ||
+        this.mapStyle === 'alien-world' ||
+        this.mapStyle === 'giants-mountains' ||
+        this.mapStyle === 'volcano';
+
+      if (isCitadel) {
+        // Architectural stone brick courses
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.24)';
+        ctx.lineWidth = 1.4;
+        for (let y = 24; y < height; y += 22) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(width, y);
+          ctx.stroke();
+          const rowShift = ((y / 22) % 2) * 20;
+          for (let x = rowShift; x < width; x += 40) {
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.lineTo(x, y + 22);
+            ctx.stroke();
+          }
+        }
+      } else if (isEnergyVein) {
+        // Glowing crystal/magma fissures
+        ctx.strokeStyle = `${palette.crustColor}55`;
+        ctx.lineWidth = 2.2;
+        for (let i = 0; i < 34; i++) {
+          let vx = randRange(vRng, 0, width);
+          let vy = randRange(vRng, height * 0.15, height);
+          ctx.beginPath();
+          ctx.moveTo(vx, vy);
+          for (let seg = 0; seg < 4; seg++) {
+            vx += randRange(vRng, -42, 42);
+            vy += randRange(vRng, 12, 34);
+            ctx.lineTo(vx, vy);
+          }
+          ctx.stroke();
+        }
+      } else {
+        // Organic horizontal earth strata & pebble speckles
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
+        ctx.lineWidth = 2;
+        for (let y = 80; y < height; y += 28) {
+          ctx.beginPath();
+          for (let x = 0; x <= width; x += 48) {
+            const wy = y + Math.sin(x * 0.015 + y * 0.04) * 7;
+            if (x === 0) ctx.moveTo(x, wy);
+            else ctx.lineTo(x, wy);
+          }
+          ctx.stroke();
+        }
+        for (let i = 0; i < 240; i++) {
+          const px = randRange(vRng, 0, width);
+          const py = randRange(vRng, height * 0.1, height);
+          const pr = randRange(vRng, 1.5, 4.5);
+          ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.18)' : 'rgba(255,255,255,0.08)';
+          ctx.beginPath();
+          ctx.arc(px, py, pr, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.restore();
     } else {
@@ -215,23 +384,39 @@ export class TerrainEngine {
       solidMask[i] = data[i * 4 + 3] > 80 ? 1 : 0;
     }
 
-    // Paint 5px top crust on exposed upper terrain surfaces
+    // Paint sculpted 3D-shaded top crust & dark overhang rim on exposed terrain surfaces
     const crustRgb = hexToRgb(palette.crustColor);
     const outlineRgb = hexToRgb(palette.outlineColor);
+    const hiR = Math.min(255, crustRgb.r + 38);
+    const hiG = Math.min(255, crustRgb.g + 38);
+    const hiB = Math.min(255, crustRgb.b + 38);
+    const shR = Math.max(0, Math.round(crustRgb.r * 0.62));
+    const shG = Math.max(0, Math.round(crustRgb.g * 0.62));
+    const shB = Math.max(0, Math.round(crustRgb.b * 0.62));
 
     for (let x = 0; x < width; x++) {
-      for (let y = 1; y < height - 6; y++) {
+      const waveDepth = 7 + Math.round(Math.sin(x * 0.16) * 2 + Math.cos(x * 0.37) * 1);
+      for (let y = 1; y < height - 10; y++) {
         const idx = y * width + x;
         if (solidMask[idx] === 1 && solidMask[(y - 1) * width + x] === 0) {
-          // 2px dark outline right at surface edge
+          // 2px crisp dark ink outline
           for (let d = 0; d < 2 && y + d < height; d++) {
             const p = ((y + d) * width + x) * 4;
             data[p] = outlineRgb.r;
             data[p + 1] = outlineRgb.g;
             data[p + 2] = outlineRgb.b;
           }
-          // 5px lush/colored crust just below edge
-          for (let d = 2; d < 7 && y + d < height; d++) {
+          // 2px sunlit crust rim highlight
+          for (let d = 2; d < 4 && y + d < height; d++) {
+            if (solidMask[(y + d) * width + x] === 1) {
+              const p = ((y + d) * width + x) * 4;
+              data[p] = hiR;
+              data[p + 1] = hiG;
+              data[p + 2] = hiB;
+            }
+          }
+          // Vibrant mid crust
+          for (let d = 4; d < waveDepth && y + d < height; d++) {
             if (solidMask[(y + d) * width + x] === 1) {
               const p = ((y + d) * width + x) * 4;
               data[p] = crustRgb.r;
@@ -239,11 +424,59 @@ export class TerrainEngine {
               data[p + 2] = crustRgb.b;
             }
           }
+          // 2px shadowed lip underneath crust
+          for (let d = waveDepth; d < waveDepth + 2 && y + d < height; d++) {
+            if (solidMask[(y + d) * width + x] === 1) {
+              const p = ((y + d) * width + x) * 4;
+              data[p] = shR;
+              data[p + 1] = shG;
+              data[p + 2] = shB;
+            }
+          }
+        } else if (solidMask[idx] === 1 && solidMask[(y + 1) * width + x] === 0) {
+          // Overhang underside dark shadow + ink border
+          for (let d = 0; d < 3 && y - d >= 0; d++) {
+            if (solidMask[(y - d) * width + x] === 1) {
+              const p = ((y - d) * width + x) * 4;
+              data[p] = outlineRgb.r;
+              data[p + 1] = outlineRgb.g;
+              data[p + 2] = outlineRgb.b;
+            }
+          }
         }
       }
     }
 
     ctx.putImageData(img, 0, 0);
+
+    // Organic grass tufts / wildflower specks or snowdrift highlights along exposed surface (visual-only)
+    const isLushMap =
+      this.mapStyle === 'grassy-hills' ||
+      this.mapStyle === 'elven-isles' ||
+      this.mapStyle === 'mos-le-harmless' ||
+      this.mapStyle === 'murky-swamp';
+    const isSnowMap = this.mapStyle === 'snowy-hills' || this.mapStyle === 'sky-castles';
+
+    if (isLushMap || isSnowMap) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'source-atop';
+      for (let x = 10; x < width - 10; x += 14) {
+        const gy = this.findGroundY(x, 0);
+        if (gy === null || gy >= height - 20) continue;
+        if (isLushMap) {
+          ctx.fillStyle = `rgb(${hiR}, ${hiG}, ${hiB})`;
+          ctx.fillRect(x - 1, gy + 2, 2, 4);
+          if (x % 42 === 0) {
+            ctx.fillStyle = x % 84 === 0 ? '#fde047' : '#ffffff';
+            ctx.fillRect(x, gy + 3, 2, 2);
+          }
+        } else {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+          ctx.fillRect(x - 2, gy + 2, 5, 2);
+        }
+      }
+      ctx.restore();
+    }
   }
 
   isSolid(x: number, y: number): boolean {
@@ -297,16 +530,22 @@ export class TerrainEngine {
 
     if (ctx) {
       ctx.save();
-      // Outer scorch ring + crisp dark outline border on remaining terrain
+      // Multi-stage scorch gradient + crisp dark ink outline border on remaining terrain
       ctx.globalCompositeOperation = 'source-atop';
+      ctx.strokeStyle = `${palette.scorchColor}88`;
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 5, 0, Math.PI * 2);
+      ctx.stroke();
+
       ctx.strokeStyle = palette.scorchColor;
       ctx.lineWidth = 7;
       ctx.beginPath();
-      ctx.arc(cx, cy, r + 3, 0, Math.PI * 2);
+      ctx.arc(cx, cy, r + 2.5, 0, Math.PI * 2);
       ctx.stroke();
 
       ctx.strokeStyle = palette.outlineColor;
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2.8;
       ctx.beginPath();
       ctx.arc(cx, cy, r + 1, 0, Math.PI * 2);
       ctx.stroke();

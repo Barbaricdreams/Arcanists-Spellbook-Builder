@@ -56,6 +56,8 @@ describe('Phase 4: Complete 17 Books, 230 Spells & Elemental Damage Matrix', () 
       w1.hp = 250;
       w2.x = 520;
       w2.y = 220;
+      eng.terrain.carveCircle(w1.x, w1.y - 4, 26);
+      eng.terrain.carveCircle(w2.x, w2.y - 4, 26);
       eng.terrain.addTerrainRect(240, 234, 120, 12, '#695730');
       eng.terrain.addTerrainRect(520, 234, 120, 12, '#695730');
 

@@ -148,7 +148,7 @@ export function drawWizardOutfit(
   opts: DrawOutfitOptions = {}
 ): void {
   const outfit = outfitInput ?? DEFAULT_WIZARD_OUTFIT;
-  const scale = opts.scale ?? 1;
+  const scale = opts.scale ?? 1.12;
   const t = opts.timeSec ?? 0;
   const walkBob = opts.walking ? Math.sin(t * 14) * 1.6 : 0;
   const primary = opts.lichForm ? '#581c87' : outfit.primaryColor || opts.primaryFallback || '#38bdf8';
@@ -196,8 +196,11 @@ export function drawWizardOutfit(
     ctx.stroke();
   }
 
-  // Main Robe Body
-  ctx.fillStyle = primary;
+  // Main Robe Body with shaded gradient volume
+  const robeGrad = ctx.createLinearGradient(-10, -5, 10, 12);
+  robeGrad.addColorStop(0, primary);
+  robeGrad.addColorStop(1, secondary);
+  ctx.fillStyle = robeGrad;
   ctx.beginPath();
   if (outfit.robe === 'plate') {
     ctx.moveTo(-10, 12);
@@ -236,6 +239,14 @@ export function drawWizardOutfit(
   ctx.strokeStyle = '#090b16';
   ctx.lineWidth = 1.6;
   if (outfit.leftHand === 'orb') {
+    const og = ctx.createRadialGradient(0, 0, 1, 0, 0, 9);
+    og.addColorStop(0, '#ffffff');
+    og.addColorStop(0.45, accent);
+    og.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = og;
+    ctx.beginPath();
+    ctx.arc(0, 0, 9, 0, Math.PI * 2);
+    ctx.fill();
     ctx.fillStyle = accent;
     ctx.beginPath();
     ctx.arc(0, 0, 3.8, 0, Math.PI * 2);
@@ -259,6 +270,13 @@ export function drawWizardOutfit(
     ctx.fill();
     ctx.stroke();
   } else if (outfit.leftHand === 'lantern') {
+    const lg = ctx.createRadialGradient(0, 1, 1, 0, 1, 10);
+    lg.addColorStop(0, 'rgba(253, 224, 71, 0.75)');
+    lg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = lg;
+    ctx.beginPath();
+    ctx.arc(0, 1, 10, 0, Math.PI * 2);
+    ctx.fill();
     ctx.fillStyle = '#fde047';
     ctx.fillRect(-3, -2, 6, 7);
     ctx.strokeRect(-3, -2, 6, 7);
@@ -309,6 +327,14 @@ export function drawWizardOutfit(
     ctx.lineTo(-5, -8);
     ctx.fill();
     ctx.stroke();
+  }
+  if (effectiveHead !== 'visor' && effectiveHead !== 'skull') {
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(2.5, -9.5, 1.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(2.1, -10.2, 0.9, 0.9);
   }
 
   // Hat
@@ -423,9 +449,19 @@ export function drawWizardOutfit(
     ctx.moveTo(0, 12);
     ctx.lineTo(2, -16);
     ctx.stroke();
+    const tipR = outfit.rightHand === 'scepter' ? 4.4 : 3.6;
+    const tipGlow = ctx.createRadialGradient(2, -18, 0.5, 2, -18, opts.casting ? 14 : 9);
+    tipGlow.addColorStop(0, '#ffffff');
+    tipGlow.addColorStop(0.45, accent);
+    tipGlow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = tipGlow;
+    ctx.beginPath();
+    ctx.arc(2, -18, opts.casting ? 14 : 9, 0, Math.PI * 2);
+    ctx.fill();
+
     ctx.fillStyle = accent;
     ctx.beginPath();
-    ctx.arc(2, -18, outfit.rightHand === 'scepter' ? 4.4 : 3.6, 0, Math.PI * 2);
+    ctx.arc(2, -18, tipR, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   } else if (outfit.rightHand === 'wand') {
@@ -433,6 +469,14 @@ export function drawWizardOutfit(
     ctx.moveTo(0, 4);
     ctx.lineTo(4, -10);
     ctx.stroke();
+    const wg = ctx.createRadialGradient(4, -11, 0.5, 4, -11, opts.casting ? 11 : 7);
+    wg.addColorStop(0, '#ffffff');
+    wg.addColorStop(0.5, accent);
+    wg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = wg;
+    ctx.beginPath();
+    ctx.arc(4, -11, opts.casting ? 11 : 7, 0, Math.PI * 2);
+    ctx.fill();
     ctx.fillStyle = accent;
     ctx.beginPath();
     ctx.arc(4, -11, 2.6, 0, Math.PI * 2);

@@ -3,13 +3,24 @@ import type {
   ChatMessage,
   LobbyPlayerSlot,
   MatchSettings,
+  SpectatorInfo,
   TurnActionPacket,
   WizardOutfit,
 } from '../types/match';
+import type { LockstepNetMessage } from './lockstepSync';
 
 export type RoomNetMessage =
-  | { type: 'JOIN_HELLO'; name: string; spellIds: string[]; outfit?: WizardOutfit }
+  | {
+      type: 'JOIN_HELLO';
+      name: string;
+      spellIds: string[];
+      outfit?: WizardOutfit;
+      role?: 'player' | 'spectator';
+      sessionToken?: string;
+    }
+  | { type: 'JOIN_REJECTED'; reason: string }
   | { type: 'ROOM_STATE'; settings: MatchSettings; slots: LobbyPlayerSlot[] }
+  | { type: 'SPECTATORS_UPDATE'; spectators: SpectatorInfo[] }
   | { type: 'CHAT'; message: ChatMessage }
   | { type: 'START_MATCH'; settings: MatchSettings; slots: LobbyPlayerSlot[] }
   | { type: 'TURN_ACTION'; packet: TurnActionPacket }
@@ -20,19 +31,28 @@ export type RoomNetMessage =
       spellIds?: string[];
       name?: string;
       outfit?: WizardOutfit;
-    };
+    }
+  | LockstepNetMessage;
 
 export interface RoomEventHandlers {
-  onStatusChange: (status: 'disconnected' | 'connecting' | 'hosting' | 'connected' | 'error', detail?: string) => void;
+  onStatusChange: (
+    status: 'disconnected' | 'connecting' | 'hosting' | 'connected' | 'error',
+    detail?: string
+  ) => void;
   onRoomState: (settings: MatchSettings, slots: LobbyPlayerSlot[]) => void;
+  onSpectatorsUpdate?: (spectators: SpectatorInfo[]) => void;
+  onJoinRejected?: (reason: string) => void;
   onChat: (msg: ChatMessage) => void;
   onStartMatch: (settings: MatchSettings, slots: LobbyPlayerSlot[]) => void;
   onTurnAction: (packet: TurnActionPacket) => void;
+  onLockstepMessage?: (senderId: string, msg: LockstepNetMessage) => void;
   onPeerJoinRequest: (
     peerId: string,
     name: string,
     spellIds: string[],
-    outfit?: WizardOutfit
+    outfit?: WizardOutfit,
+    role?: 'player' | 'spectator',
+    sessionToken?: string
   ) => void;
   onPeerPlayerUpdate: (
     peerId: string,
@@ -43,17 +63,34 @@ export interface RoomEventHandlers {
 
 const PEER_PREFIX = 'arcanists-arena-room-';
 
+function isLockstepMessage(msg: RoomNetMessage): msg is LockstepNetMessage {
+  return (
+    msg.type === 'LOCKSTEP_INPUT' ||
+    msg.type === 'TURN_CHECKSUM' ||
+    msg.type === 'RESYNC_REQUEST' ||
+    msg.type === 'STATE_RESYNC' ||
+    msg.type === 'SPECTATOR_CATCHUP' ||
+    msg.type === 'RECONNECT_SYNC'
+  );
+}
+
 export class P2PRoomManager {
   private peer: Peer | null = null;
   private connections = new Map<string, DataConnection>();
   private hostConn: DataConnection | null = null;
   private handlers: RoomEventHandlers;
+  private iceServers: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
   isHost = false;
   roomCode: string | null = null;
   myPeerId: string | null = null;
 
   constructor(handlers: RoomEventHandlers) {
     this.handlers = handlers;
+  }
+
+  setIceServers(iceServers: RTCIceServer[]): void {
+    this.iceServers =
+      iceServers.length > 0 ? iceServers : [{ urls: 'stun:stun.l.google.com:19302' }];
   }
 
   hostRoom(roomCode: string): void {
@@ -63,7 +100,7 @@ export class P2PRoomManager {
     this.handlers.onStatusChange('connecting', `Opening room ${this.roomCode}...`);
 
     const peerId = `${PEER_PREFIX}${this.roomCode}`;
-    const peer = new Peer(peerId);
+    const peer = new Peer(peerId, { config: { iceServers: this.iceServers } });
     this.peer = peer;
 
     peer.on('open', (id) => {
@@ -94,14 +131,19 @@ export class P2PRoomManager {
     roomCode: string,
     myName: string,
     mySpellIds: string[],
-    outfit?: WizardOutfit
+    outfit?: WizardOutfit,
+    role: 'player' | 'spectator' = 'player',
+    sessionToken?: string
   ): void {
     this.destroy();
     this.isHost = false;
     this.roomCode = roomCode.toUpperCase();
-    this.handlers.onStatusChange('connecting', `Connecting to ${this.roomCode}...`);
+    this.handlers.onStatusChange(
+      'connecting',
+      `${role === 'spectator' ? 'Spectating' : 'Connecting to'} ${this.roomCode}...`
+    );
 
-    const peer = new Peer();
+    const peer = new Peer({ config: { iceServers: this.iceServers } });
     this.peer = peer;
 
     peer.on('open', (id) => {
@@ -111,12 +153,17 @@ export class P2PRoomManager {
       this.hostConn = conn;
 
       conn.on('open', () => {
-        this.handlers.onStatusChange('connected', `Connected to ${this.roomCode}`);
+        this.handlers.onStatusChange(
+          'connected',
+          `${role === 'spectator' ? 'Spectating' : 'Connected to'} ${this.roomCode}`
+        );
         conn.send({
           type: 'JOIN_HELLO',
           name: myName,
           spellIds: mySpellIds,
           outfit,
+          role,
+          sessionToken,
         } satisfies RoomNetMessage);
       });
 
@@ -141,7 +188,14 @@ export class P2PRoomManager {
 
   private handleHostIncoming(peerId: string, msg: RoomNetMessage): void {
     if (msg.type === 'JOIN_HELLO') {
-      this.handlers.onPeerJoinRequest(peerId, msg.name, msg.spellIds, msg.outfit);
+      this.handlers.onPeerJoinRequest(
+        peerId,
+        msg.name,
+        msg.spellIds,
+        msg.outfit,
+        msg.role ?? 'player',
+        msg.sessionToken
+      );
     } else if (msg.type === 'CHAT') {
       this.handlers.onChat(msg.message);
       this.broadcast(msg, peerId);
@@ -155,18 +209,35 @@ export class P2PRoomManager {
     } else if (msg.type === 'TURN_ACTION') {
       this.handlers.onTurnAction(msg.packet);
       this.broadcast(msg, peerId);
+    } else if (isLockstepMessage(msg)) {
+      this.handlers.onLockstepMessage?.(peerId, msg);
     }
   }
 
   private handleClientIncoming(msg: RoomNetMessage): void {
     if (msg.type === 'ROOM_STATE') {
       this.handlers.onRoomState(msg.settings, msg.slots);
+    } else if (msg.type === 'SPECTATORS_UPDATE') {
+      this.handlers.onSpectatorsUpdate?.(msg.spectators);
+    } else if (msg.type === 'JOIN_REJECTED') {
+      this.handlers.onJoinRejected?.(msg.reason);
     } else if (msg.type === 'CHAT') {
       this.handlers.onChat(msg.message);
     } else if (msg.type === 'START_MATCH') {
       this.handlers.onStartMatch(msg.settings, msg.slots);
     } else if (msg.type === 'TURN_ACTION') {
       this.handlers.onTurnAction(msg.packet);
+    } else if (isLockstepMessage(msg)) {
+      this.handlers.onLockstepMessage?.('host', msg);
+    }
+  }
+
+  sendToPeer(peerId: string, msg: RoomNetMessage): void {
+    if (this.isHost) {
+      const conn = this.connections.get(peerId);
+      if (conn && conn.open) conn.send(msg);
+    } else if (this.hostConn && this.hostConn.open) {
+      this.hostConn.send(msg);
     }
   }
 

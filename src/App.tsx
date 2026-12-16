@@ -4,10 +4,12 @@ import rawSpellsData from './data/spellsData.json';
 import type { SavedBuild, Spell, Spellbook, SpellsDatabase } from './types/spells';
 import type {
   AppScreen,
+  ChatChannel,
   ChatMessage,
   LobbyPlayerSlot,
   MatchScheme,
   MatchSettings,
+  SpectatorInfo,
   TurnActionPacket,
   WizardOutfit,
 } from './types/match';
@@ -35,17 +37,24 @@ import {
   QUICK_TEMPLATES,
   buildDefaultSlot,
   createRoomInviteUrl,
+  createSpectateInviteUrl,
   MAP_STYLE_CATALOG,
   deleteMatchScheme,
   generateRoomCode,
   loadMatchSchemes,
   loadPlayerName,
   loadRoomCodeFromUrl,
+  loadRoomJoinIntentFromUrl,
   saveMatchScheme,
   savePlayerName,
   type QuickMatchTemplate,
 } from './utils/matchStorage';
 import { P2PRoomManager } from './network/p2pRoom';
+import {
+  getOrCreateSessionToken,
+  type LockstepNetMessage,
+} from './network/lockstepSync';
+import { ArcaneCityClient, type PublicRoomListing } from './network/arcaneCityClient';
 import { BookSelectorBar } from './components/BookSelectorBar';
 import { BookSpellWheel } from './components/BookSpellWheel';
 import { PlayerSpellbookPanel } from './components/PlayerSpellbookPanel';
@@ -54,14 +63,29 @@ import { SaveLoadModal } from './components/SaveLoadModal';
 import { PrereqWarningModal } from './components/PrereqWarningModal';
 import { LobbyScreen } from './components/LobbyScreen';
 import { MatchSetupScreen } from './components/MatchSetupScreen';
-import { MatchArena } from './components/MatchArena';
+import {
+  MatchArena,
+  type MatchSyncBridge,
+  type SyncCatchupPayload,
+} from './components/MatchArena';
 import { CharacterCreationScreen } from './components/CharacterCreationScreen';
 import { SettingsModal } from './components/SettingsModal';
 import { ChooseBooksModal } from './components/ChooseBooksModal';
 import { ReplayViewer } from './components/ReplayViewer';
 import { GameSceneryBackdrop, TitleCloudsSvg } from './components/Icons';
 import { loadSavedOutfit, saveOutfit } from './utils/outfitRenderer';
-import { loadUserSettings, saveUserSettings, type UserSettings } from './utils/settingsStorage';
+import {
+  buildIceServers,
+  loadUserSettings,
+  saveUserSettings,
+  type UserSettings,
+} from './utils/settingsStorage';
+import {
+  isSenderIgnored,
+  loadSocialState,
+  recordRatedMatch,
+  type SocialRatingState,
+} from './utils/socialAndRating';
 import { soundEngine } from './audio/soundEngine';
 import {
   loadProgression,
@@ -169,15 +193,37 @@ export function App() {
   const [roomCode, setRoomCode] = useState<string | null>(() => loadRoomCodeFromUrl());
   const [isOnlineHost, setIsOnlineHost] = useState(false);
   const [isOnlineClient, setIsOnlineClient] = useState(false);
+  const [isSpectator, setIsSpectator] = useState<boolean>(
+    () => loadRoomJoinIntentFromUrl()?.role === 'spectator'
+  );
+  const [spectators, setSpectators] = useState<SpectatorInfo[]>([]);
   const [p2pStatus, setP2pStatus] = useState('Offline');
   const [myPeerId, setMyPeerId] = useState<string | null>(null);
   const [incomingPackets, setIncomingPackets] = useState<TurnActionPacket[]>([]);
+  const [lockstepInbox, setLockstepInbox] = useState<
+    Array<{ senderId: string; msg: LockstepNetMessage }>
+  >([]);
+  const [pendingCatchup, setPendingCatchup] = useState<SyncCatchupPayload | null>(null);
+  const [socialState, setSocialState] = useState<SocialRatingState>(() => loadSocialState());
+  const [publicRooms, setPublicRooms] = useState<PublicRoomListing[]>([]);
+  const [arcadeServerStatus, setArcadeServerStatus] = useState<
+    'offline' | 'connecting' | 'connected' | 'error'
+  >('offline');
+  const [sessionToken] = useState<string>(() => getOrCreateSessionToken());
 
   const p2pRef = useRef<P2PRoomManager | null>(null);
+  const arcaneCityRef = useRef<ArcaneCityClient | null>(null);
+  const matchSyncBridgeRef = useRef<MatchSyncBridge | null>(null);
   const latestSettingsRef = useRef(matchSettings);
   const latestSlotsRef = useRef(lobbySlots);
+  const screenRef = useRef(screen);
+  const spectatorsRef = useRef(spectators);
+  const socialStateRef = useRef(socialState);
   latestSettingsRef.current = matchSettings;
   latestSlotsRef.current = lobbySlots;
+  screenRef.current = screen;
+  spectatorsRef.current = spectators;
+  socialStateRef.current = socialState;
 
   // Keep Slot 0 synchronized with playerName, wizardOutfit, and active 16-spell loadoutIds
   useEffect(() => {
@@ -206,8 +252,25 @@ export function App() {
   }, []);
 
   const appendChat = useCallback((msg: ChatMessage) => {
+    if (!msg.system && isSenderIgnored(socialStateRef.current, msg.sender)) return;
     setChatMessages((prev) => [...prev.slice(-49), msg]);
   }, []);
+
+  // Optional Tier-B WebSocket server directory & ICE/TURN config sync
+  useEffect(() => {
+    p2pRef.current?.setIceServers(buildIceServers(userSettings.network));
+    if (!arcaneCityRef.current) {
+      arcaneCityRef.current = new ArcaneCityClient({
+        onRooms: (rooms) => setPublicRooms(rooms),
+        onStatus: (st) => setArcadeServerStatus(st),
+        onChat: (msg) => appendChat(msg),
+      });
+    }
+    arcaneCityRef.current.connect(userSettings.network.arcaneCityServerUrl);
+    return () => {
+      arcaneCityRef.current?.disconnect();
+    };
+  }, [userSettings.network, appendChat]);
 
   // Initialize P2PRoomManager lazily on mount
   useEffect(() => {
@@ -223,10 +286,22 @@ export function App() {
         setMatchSettings(settings);
         setLobbySlots(slots);
       },
+      onSpectatorsUpdate: (list) => {
+        setSpectators(list);
+      },
+      onJoinRejected: (reason) => {
+        setToast({ message: reason, isWarn: true });
+        mgr.destroy();
+        setRoomCode(null);
+        setIsOnlineClient(false);
+        setIsSpectator(false);
+        setScreen('lobby');
+      },
       onChat: (msg) => {
         appendChat(msg);
       },
       onStartMatch: (settings, slots) => {
+        setPendingCatchup(null);
         setMatchSettings(settings);
         setLobbySlots(slots);
         setScreen('match');
@@ -234,41 +309,119 @@ export function App() {
       onTurnAction: (packet) => {
         setIncomingPackets((prev) => [...prev, packet]);
       },
-      onPeerJoinRequest: (peerId, name, peerSpellIds, outfit) => {
+      onLockstepMessage: (senderId, msg) => {
+        if (msg.type === 'SPECTATOR_CATCHUP') {
+          setIsSpectator(true);
+          setSpectators(msg.spectators);
+          setMatchSettings(msg.settings);
+          setLobbySlots(msg.slots);
+          setPendingCatchup(msg);
+          setScreen('match');
+          return;
+        }
+        if (msg.type === 'RECONNECT_SYNC') {
+          setIsSpectator(false);
+          setMatchSettings(msg.settings);
+          setLobbySlots(msg.slots);
+          setPendingCatchup(msg);
+          setScreen('match');
+          setToast({ message: 'Reclaimed slot and re-synchronized match!' });
+          return;
+        }
+        setLockstepInbox((prev) => [...prev, { senderId, msg }]);
+      },
+      onPeerJoinRequest: (peerId, name, peerSpellIds, outfit, role = 'player', peerSessionToken) => {
+        if (role === 'spectator') {
+          if (!latestSettingsRef.current.spectatorsEnabled) {
+            mgr.sendToPeer(peerId, {
+              type: 'JOIN_REJECTED',
+              reason: 'Spectators are disabled in this room.',
+            });
+            return;
+          }
+          const nextSpecs = [
+            ...spectatorsRef.current.filter((sp) => sp.peerId !== peerId),
+            { peerId, name: name || 'Spectator' },
+          ];
+          setSpectators(nextSpecs);
+          mgr.broadcast({ type: 'SPECTATORS_UPDATE', spectators: nextSpecs });
+          mgr.sendToPeer(peerId, {
+            type: 'ROOM_STATE',
+            settings: latestSettingsRef.current,
+            slots: latestSlotsRef.current,
+          });
+          if (screenRef.current === 'match' && matchSyncBridgeRef.current) {
+            matchSyncBridgeRef.current.sendSpectatorCatchup(peerId, nextSpecs);
+          }
+          appendChat({
+            id: `spec-${Date.now()}`,
+            sender: 'System',
+            text: `${name || 'Spectator'} is now spectating.`,
+            timestamp: nowTimeStr(),
+            system: true,
+            channel: 'spectator',
+          });
+          return;
+        }
+
         const cleanSpells = normalizeLoadout(
           peerSpellIds,
           spellById,
           spellsDb.maxLoadoutSlots,
           spellsDb.level3MinLowerTierSpells
         );
+        let reclaimedSlotId: string | null = null;
         setLobbySlots((prev) => {
-          const openIdx = prev.findIndex((s, i) => i > 0 && (s.controller === 'remote' || s.controller === 'ai') && !s.peerId);
+          const reconnectIdx = peerSessionToken
+            ? prev.findIndex((s) => s.sessionToken && s.sessionToken === peerSessionToken)
+            : -1;
           let next: LobbyPlayerSlot[];
-          if (openIdx >= 0) {
+          if (reconnectIdx >= 0) {
+            reclaimedSlotId = prev[reconnectIdx].id;
             next = prev.map((s, idx) =>
-              idx === openIdx
+              idx === reconnectIdx
                 ? {
                     ...s,
-                    name: name || `Guest ${openIdx + 1}`,
                     controller: 'human',
                     peerId,
-                    spellIds: cleanSpells,
-                    outfit: outfit ?? s.outfit,
-                    ready: false,
+                    disconnected: false,
+                    ready: true,
                   }
                 : s
             );
           } else {
-            const newIdx = prev.length;
-            next = [
-              ...prev,
-              {
-                ...buildDefaultSlot(newIdx, 'human', cleanSpells, '', name || `Guest ${newIdx + 1}`),
-                peerId,
-                outfit,
-                ready: false,
-              },
-            ];
+            const openIdx = prev.findIndex(
+              (s, i) => i > 0 && (s.controller === 'remote' || s.controller === 'ai') && !s.peerId
+            );
+            if (openIdx >= 0) {
+              next = prev.map((s, idx) =>
+                idx === openIdx
+                  ? {
+                      ...s,
+                      name: name || `Guest ${openIdx + 1}`,
+                      controller: 'human',
+                      peerId,
+                      sessionToken: peerSessionToken,
+                      disconnected: false,
+                      spellIds: cleanSpells,
+                      outfit: outfit ?? s.outfit,
+                      ready: false,
+                    }
+                  : s
+              );
+            } else {
+              const newIdx = prev.length;
+              next = [
+                ...prev,
+                {
+                  ...buildDefaultSlot(newIdx, 'human', cleanSpells, '', name || `Guest ${newIdx + 1}`),
+                  peerId,
+                  sessionToken: peerSessionToken,
+                  outfit,
+                  ready: false,
+                },
+              ];
+            }
           }
           const updatedSettings = {
             ...latestSettingsRef.current,
@@ -278,10 +431,15 @@ export function App() {
           mgr.broadcast({ type: 'ROOM_STATE', settings: updatedSettings, slots: next });
           return next;
         });
+
+        if (reclaimedSlotId && screenRef.current === 'match' && matchSyncBridgeRef.current) {
+          matchSyncBridgeRef.current.sendReconnectSync(peerId, reclaimedSlotId);
+        }
+
         appendChat({
           id: `join-${Date.now()}`,
           sender: 'System',
-          text: `${name} joined the room.`,
+          text: reclaimedSlotId ? `${name} reconnected and reclaimed their slot.` : `${name} joined the room.`,
           timestamp: nowTimeStr(),
           system: true,
         });
@@ -311,10 +469,20 @@ export function App() {
         });
       },
       onPeerDisconnected: (peerId) => {
+        if (spectatorsRef.current.some((sp) => sp.peerId === peerId)) {
+          const nextSpecs = spectatorsRef.current.filter((sp) => sp.peerId !== peerId);
+          setSpectators(nextSpecs);
+          mgr.broadcast({ type: 'SPECTATORS_UPDATE', spectators: nextSpecs });
+          return;
+        }
         setLobbySlots((prev) => {
           const next = prev.map((s) =>
             s.peerId === peerId
-              ? { ...s, controller: 'ai' as const, peerId: undefined, ready: true, name: `${s.name} (AI)` }
+              ? {
+                  ...s,
+                  disconnected: true,
+                  ready: true,
+                }
               : s
           );
           mgr.broadcast({ type: 'ROOM_STATE', settings: latestSettingsRef.current, slots: next });
@@ -322,19 +490,28 @@ export function App() {
         });
       },
     });
+    mgr.setIceServers(buildIceServers(userSettings.network));
     p2pRef.current = mgr;
 
-    const initialRoom = loadRoomCodeFromUrl();
-    if (initialRoom) {
+    const intent = loadRoomJoinIntentFromUrl();
+    if (intent) {
       setIsOnlineClient(true);
       setIsOnlineHost(false);
-      mgr.joinRoom(initialRoom, loadPlayerName(), loadoutIds, loadSavedOutfit());
+      setIsSpectator(intent.role === 'spectator');
+      mgr.joinRoom(
+        intent.roomCode,
+        loadPlayerName(),
+        loadoutIds,
+        loadSavedOutfit(),
+        intent.role,
+        sessionToken
+      );
     }
 
     return () => {
       mgr.destroy();
     };
-  }, [appendChat, spellById]);
+  }, [appendChat, spellById, sessionToken]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -349,18 +526,26 @@ export function App() {
         setLoadoutIds(valid);
         setToast({ message: 'Loaded shared build from URL!' });
       }
-      const urlRoom = loadRoomCodeFromUrl();
-      if (urlRoom && p2pRef.current) {
-        setRoomCode(urlRoom);
+      const intent = loadRoomJoinIntentFromUrl();
+      if (intent && p2pRef.current) {
+        setRoomCode(intent.roomCode);
         setIsOnlineClient(true);
         setIsOnlineHost(false);
+        setIsSpectator(intent.role === 'spectator');
         setScreen('match-setup');
-        p2pRef.current.joinRoom(urlRoom, playerName, loadoutIds);
+        p2pRef.current.joinRoom(
+          intent.roomCode,
+          playerName,
+          loadoutIds,
+          wizardOutfit,
+          intent.role,
+          sessionToken
+        );
       }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [spellById, playerName, loadoutIds]);
+  }, [spellById, playerName, loadoutIds, wizardOutfit, sessionToken]);
 
   useEffect(() => {
     if (!toast) return;
@@ -613,25 +798,51 @@ export function App() {
     setScreen('match-setup');
   };
 
-  const handleHostOnlineRoom = () => {
+  const handleHostOnlineRoom = (mode: 'unrated' | 'rated' | 'team-rated' = 'unrated') => {
     const code = generateRoomCode();
     setRoomCode(code);
     setIsOnlineHost(true);
     setIsOnlineClient(false);
+    setIsSpectator(false);
+    setSpectators([]);
+    setPendingCatchup(null);
 
+    const isTeam = mode === 'team-rated';
+    const isRated = mode === 'rated' || mode === 'team-rated';
     const nextSettings: MatchSettings = {
       ...DEFAULT_MATCH_SETTINGS,
-      maxPlayers: 2,
+      maxPlayers: isTeam ? 4 : 2,
+      gameMode: isTeam ? 'teams' : 'ffa',
+      elementalsLevel: isRated ? 3 : DEFAULT_MATCH_SETTINGS.elementalsLevel,
+      whoCanJoin: isRated ? 'similar-rating' : 'invite-only',
       seed: Math.floor(100000 + Math.random() * 899999),
     };
     const nextSlots: LobbyPlayerSlot[] = [
-      buildDefaultSlot(0, 'human', loadoutIds, '', playerName),
+      { ...buildDefaultSlot(0, 'human', loadoutIds, '', playerName), sessionToken },
       buildDefaultSlot(1, 'remote', CURATED_PRESETS[0].spellIds, CURATED_PRESETS[0].id, 'Waiting for Friend...'),
     ];
+    if (isTeam) {
+      nextSlots.push(
+        buildDefaultSlot(2, 'remote', CURATED_PRESETS[1].spellIds, CURATED_PRESETS[1].id, 'Waiting for Ally...'),
+        buildDefaultSlot(3, 'remote', CURATED_PRESETS[2].spellIds, CURATED_PRESETS[2].id, 'Waiting for Rival...')
+      );
+    }
     setMatchSettings(nextSettings);
     setLobbySlots(nextSlots);
     setScreen('match-setup');
     p2pRef.current?.hostRoom(code);
+    arcaneCityRef.current?.publishRoom({
+      roomCode: code,
+      owner: playerName || 'Archmage',
+      players: 1,
+      maxPlayers: nextSettings.maxPlayers,
+      avgRating: socialState.rating,
+      mapStyle: nextSettings.mapStyle,
+      optionsSummary: isRated ? 'Rated · Lv3 Elementals' : 'Unrated P2P',
+      status: 'join',
+      elapsedMinutes: 0,
+      spectators: 0,
+    });
     showToast(`Hosted Online Room ${code}! Click Invite Players to copy the join link.`);
   };
 
@@ -639,21 +850,38 @@ export function App() {
     setRoomCode(code);
     setIsOnlineClient(true);
     setIsOnlineHost(false);
+    setIsSpectator(false);
+    setPendingCatchup(null);
     setScreen('match-setup');
-    p2pRef.current?.joinRoom(code, playerName, loadoutIds, wizardOutfit);
+    p2pRef.current?.joinRoom(code, playerName, loadoutIds, wizardOutfit, 'player', sessionToken);
   };
 
-  const handleSendChat = (text: string) => {
+  const handleSpectateOnlineRoom = (code: string) => {
+    setRoomCode(code);
+    setIsOnlineClient(true);
+    setIsOnlineHost(false);
+    setIsSpectator(true);
+    setPendingCatchup(null);
+    setScreen('match-setup');
+    p2pRef.current?.joinRoom(code, playerName, loadoutIds, wizardOutfit, 'spectator', sessionToken);
+  };
+
+  const handleSendChat = (text: string, channel: ChatChannel = 'lobby') => {
+    const taggedSender = socialState.clanTag
+      ? `[${socialState.clanTag}] ${playerName || 'Archmage'}`
+      : playerName || 'Archmage';
     const msg: ChatMessage = {
       id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      sender: playerName || 'Archmage',
+      sender: taggedSender,
       text,
       timestamp: nowTimeStr(),
+      channel,
     };
     appendChat(msg);
     if (isOnlineHost || isOnlineClient) {
       p2pRef.current?.broadcast({ type: 'CHAT', message: msg });
     }
+    arcaneCityRef.current?.sendLobbyChat(msg);
   };
 
   const handleUpdateSettings = (next: MatchSettings) => {
@@ -768,6 +996,17 @@ export function App() {
     }
   };
 
+  const handleCopySpectateLink = async () => {
+    if (!roomCode) return;
+    const url = createSpectateInviteUrl(roomCode);
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast(`Copied Spectate link for Room ${roomCode}!`);
+    } catch {
+      showToast(`Share Spectate Room Code ${roomCode}!`);
+    }
+  };
+
   return (
     <>
       {screen !== 'match' && screen !== 'replay' && <GameSceneryBackdrop />}
@@ -791,23 +1030,47 @@ export function App() {
           userSettings={userSettings}
           isOnlineMatch={isOnlineHost || isOnlineClient}
           isOnlineHost={isOnlineHost}
+          isSpectator={isSpectator}
+          spectators={spectators}
           myPeerId={myPeerId}
           incomingPackets={incomingPackets}
           onConsumePackets={() => setIncomingPackets([])}
           onBroadcastPacket={(packet) =>
             p2pRef.current?.broadcast({ type: 'TURN_ACTION', packet })
           }
+          initialSyncCatchup={pendingCatchup}
+          lockstepMessages={lockstepInbox}
+          onConsumeLockstepMessages={() => setLockstepInbox([])}
+          onSendLockstepMessage={(targetPeerId, msg) => {
+            if (targetPeerId === 'all') p2pRef.current?.broadcast(msg);
+            else p2pRef.current?.sendToPeer(targetPeerId, msg);
+          }}
+          onRegisterSyncBridge={(bridge) => {
+            matchSyncBridgeRef.current = bridge;
+          }}
+          chatMessages={chatMessages}
+          onSendChat={handleSendChat}
           onOpenSettings={() => setSettingsOpen(true)}
           onExitToSetup={() => {
             setTournamentBracket(null);
             setActiveMatchSettings(null);
             setActiveMatchSlots(null);
-            setScreen('match-setup');
+            setPendingCatchup(null);
+            if (isSpectator) {
+              p2pRef.current?.destroy();
+              setRoomCode(null);
+              setIsOnlineClient(false);
+              setIsSpectator(false);
+              setScreen('lobby');
+            } else {
+              setScreen('match-setup');
+            }
           }}
           onEditSpellbook={() => {
             setTournamentBracket(null);
             setActiveMatchSettings(null);
             setActiveMatchSlots(null);
+            setPendingCatchup(null);
             setScreen('spell-selection');
           }}
           tournamentBracket={tournamentBracket}
@@ -818,6 +1081,13 @@ export function App() {
           onWatchReplay={handleWatchReplay}
           onReplaySaved={(items) => setReplayLibrary(items)}
           onProgressionUpdated={(res) => setProgression(res.state)}
+          onRatedMatchResult={(won) => {
+            const res = recordRatedMatch(socialStateRef.current, socialStateRef.current.rating, won);
+            setSocialState(res.state);
+            showToast(
+              `Rated Match: ${res.delta >= 0 ? `+${res.delta}` : res.delta} ELO (${res.state.rating})`
+            );
+          }}
         />
       )}
 
@@ -846,6 +1116,10 @@ export function App() {
           chatMessages={chatMessages}
           progression={progression}
           replayLibrary={replayLibrary}
+          socialState={socialState}
+          onUpdateSocial={(next) => setSocialState(next)}
+          publicRooms={publicRooms}
+          arcadeServerStatus={arcadeServerStatus}
           onSendChat={handleSendChat}
           onEditSpellbook={() => setScreen('spell-selection')}
           onOpenCharacterCreation={() => {
@@ -856,6 +1130,7 @@ export function App() {
           onLaunchTemplate={handleLaunchTemplate}
           onHostOnlineRoom={handleHostOnlineRoom}
           onJoinOnlineRoom={handleJoinOnlineRoom}
+          onSpectateOnlineRoom={handleSpectateOnlineRoom}
           onWatchReplay={handleWatchReplay}
           onImportReplay={handleImportReplay}
           onDeleteReplay={handleDeleteReplay}
@@ -867,6 +1142,8 @@ export function App() {
         <MatchSetupScreen
           settings={matchSettings}
           slots={lobbySlots}
+          spectators={spectators}
+          isSpectator={isSpectator}
           isOnlineHost={isOnlineHost}
           isOnlineClient={isOnlineClient}
           roomCode={roomCode}
@@ -894,11 +1171,15 @@ export function App() {
             showToast('Deleted Match Scheme.');
           }}
           onCopyInviteLink={handleCopyInviteLink}
+          onCopySpectateLink={handleCopySpectateLink}
           onBackToLobby={() => {
             p2pRef.current?.destroy();
             setRoomCode(null);
             setIsOnlineHost(false);
             setIsOnlineClient(false);
+            setIsSpectator(false);
+            setSpectators([]);
+            setPendingCatchup(null);
             setScreen('lobby');
           }}
           onEditSpellbook={() => setScreen('spell-selection')}

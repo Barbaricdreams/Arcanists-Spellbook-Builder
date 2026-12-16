@@ -1,5 +1,6 @@
 import type { Spell, Spellbook } from '../types/spells';
 import type {
+  DamageElement,
   ReplayEntry,
   ArenaSeason,
   EngineSoundEvent,
@@ -18,6 +19,7 @@ import type {
   TrapEntity,
   TurnActionPacket,
   TurnChecksumInfo,
+  VisualEffect,
   WizardEntity,
 } from '../types/match';
 import { createStatefulRng, randInt, randRange, type StatefulRng } from './prng';
@@ -34,6 +36,20 @@ import {
 } from './matchRules';
 import { TerrainEngine } from './terrain';
 import { drawParallaxBackdrop } from './mapGenerators';
+import {
+  ELEMENT_VFX,
+  drawArcanistsAimOverlay,
+  drawEnhancedParticles,
+  drawHazardsPortalsTraps,
+  drawLiquidPlane,
+  drawMinionEntity,
+  drawSpellProjectile,
+  drawTowerEntity,
+  drawVisualEffects,
+  drawWizardAuras,
+  drawWizardFamiliar,
+  drawWizardOverheadHud,
+} from './vfxRenderer';
 import { DEFAULT_WIZARD_OUTFIT, drawWizardOutfit } from '../utils/outfitRenderer';
 import { resolveSpellCombat, type SpellCombatConfig } from './spellCombat';
 import {
@@ -130,6 +146,7 @@ export class MatchEngine {
   traps: TrapEntity[] = [];
   floatingTexts: FloatingText[] = [];
   particles: ParticleEffect[] = [];
+  visualEffects: VisualEffect[] = [];
   logs: MatchLogEntry[] = [];
   arenaSeason: ArenaSeason = null;
 
@@ -248,6 +265,10 @@ export class MatchEngine {
   private nextId(prefix: string): string {
     this.idSeq += 1;
     return `${prefix}-${this.turnNumber}-${this.idSeq}`;
+  }
+
+  setOnTurnComplete(cb?: (info: TurnChecksumInfo) => void): void {
+    this.onTurnComplete = cb;
   }
 
   nextRandom(): number {
@@ -704,6 +725,85 @@ export class MatchEngine {
     return { ok: true };
   }
 
+  /**
+   * Validates targeted cast rules (Arcanists restrictions):
+   * bounds, finite range for short-range targeted spells, no gating into solid terrain or underwater,
+   * and no placing terrain blocks underwater.
+   */
+  validateTargetedCast(
+    wizard: WizardEntity,
+    spellId: string,
+    targetX: number,
+    targetY: number
+  ): { ok: boolean; reason?: string; maxRange: number } {
+    const cfg = this.combatById.get(spellId);
+    if (!cfg) return { ok: false, reason: 'Unknown spell', maxRange: Infinity };
+    if (!cfg.archetype.startsWith('targeted')) return { ok: true, maxRange: Infinity };
+
+    if (
+      targetX < 16 ||
+      targetX > this.terrain.width - 16 ||
+      targetY < 16 ||
+      targetY > this.terrain.height - 16
+    ) {
+      return { ok: false, reason: 'Out of Arena Bounds', maxRange: cfg.maxRange };
+    }
+
+    if (Number.isFinite(cfg.maxRange)) {
+      const dist = Math.hypot(targetX - wizard.x, targetY - (wizard.y - 8));
+      if (dist > cfg.maxRange) {
+        return { ok: false, reason: 'Out of Range', maxRange: cfg.maxRange };
+      }
+    }
+
+    if (cfg.archetype === 'targeted-teleport') {
+      let checkX = targetX;
+      if (this.settings.ntps && this.turnNumber === 0) {
+        const half = this.terrain.width / 2;
+        const idxInOrder = this.wizards.findIndex((x) => x.id === wizard.id);
+        if (idxInOrder < this.wizards.length / 2) checkX = Math.min(half - 24, checkX);
+        else checkX = Math.max(half + 24, checkX);
+      }
+      if (targetY >= this.waterY - 6) {
+        return { ok: false, reason: 'Cannot Gate Into Water', maxRange: cfg.maxRange };
+      }
+      if (this.terrain.isSolid(checkX, targetY) || this.terrain.isSolid(checkX, targetY - 8)) {
+        return { ok: false, reason: 'Blocked by Terrain', maxRange: cfg.maxRange };
+      }
+    } else if (cfg.archetype === 'targeted-terrain') {
+      if (targetY >= this.waterY - 2) {
+        return { ok: false, reason: 'Cannot Build Underwater', maxRange: cfg.maxRange };
+      }
+    }
+
+    return { ok: true, maxRange: cfg.maxRange };
+  }
+
+  /** Flips active wizard or selected minion facing in place without risking ledge falls (`F`). */
+  flipActiveFacing(): boolean {
+    const active = this.getActiveWizard();
+    if (!active || !active.alive || this.phase !== 'aiming' || this.turnDelayRemaining > 0) {
+      return false;
+    }
+    return this.recorded(
+      () => ({ type: 'packet', packet: { type: 'FLIP_FACING', wizardId: active.id } }),
+      () => this.flipFacingImpl(active.id)
+    );
+  }
+
+  private flipFacingImpl(wizardId: string): boolean {
+    const active = this.getActiveWizard();
+    if (!active || active.id !== wizardId || !active.alive || this.phase !== 'aiming') return false;
+    const m = this.getSelectedMinion();
+    if (m) {
+      m.facing = m.facing === 1 ? -1 : 1;
+    } else {
+      active.facing = active.facing === 1 ? -1 : 1;
+    }
+    this.emitSnapshot();
+    return true;
+  }
+
   private selectFirstCastableSpell(): void {
     const w = this.getActiveWizard();
     if (!w) return;
@@ -889,7 +989,7 @@ export class MatchEngine {
       abilities: m.abilities.map((a) => ({ ...a })),
     }));
     this.towers = snapshot.towers.map((t) => ({ ...t }));
-    this.hazards = snapshot.hazards.map((h) => ({ ...h })),
+    this.hazards = snapshot.hazards.map((h) => ({ ...h }));
     this.portals = snapshot.portals.map((p) => ({ ...p }));
     this.traps = snapshot.traps.map((t) => ({ ...t }));
     this.replayLog = snapshot.replayLog.map((e) => ({ ...e }));
@@ -1199,6 +1299,20 @@ export class MatchEngine {
       }
     }
 
+    if (cfg.archetype.startsWith('targeted')) {
+      const tCheck = this.validateTargetedCast(w, spellId, targetX, targetY);
+      if (!tCheck.ok) {
+        this.spawnFloatingText(
+          targetX,
+          Math.max(28, targetY - 16),
+          tCheck.reason ?? 'Invalid Target!',
+          '#fb7185'
+        );
+        this.addLog(`${w.name} could not cast ${spell.name}: ${tCheck.reason}.`, 'warn');
+        return false;
+      }
+    }
+
     // Record usage & book cast count
     w.spellsCast += 1;
     if (!(this.turnNumber === 0 && (this.settings.ftt || this.settings.ntps))) {
@@ -1395,7 +1509,20 @@ export class MatchEngine {
         const clampedX = Math.max(minX, Math.min(maxX, targetX));
         const clampedY = Math.max(24, Math.min(this.waterY - 22, targetY));
         const shelter = findShelteringTower(w, this.towers);
-        this.spawnBurst(w.x, w.y, accent, 16);
+        const origX = w.x;
+        const origY = w.y;
+        this.spawnBurst(origX, origY, accent, 16);
+        this.visualEffects.push({
+          kind: 'portal-flash',
+          x: origX,
+          y: origY,
+          radius: 34,
+          color: '#7dd3fc',
+          secondaryColor: accent,
+          life: 20,
+          maxLife: 20,
+          seed: Math.floor(this.vfxRng() * 10000),
+        });
         if (w.mountedOnId) {
           this.dismountRider(w);
         }
@@ -1410,6 +1537,17 @@ export class MatchEngine {
         }
         this.emitSound({ type: 'teleport' });
         this.spawnBurst(w.x, w.y, '#7dd3fc', 22);
+        this.visualEffects.push({
+          kind: 'portal-flash',
+          x: w.x,
+          y: w.y,
+          radius: 38,
+          color: '#e879f9',
+          secondaryColor: '#7dd3fc',
+          life: 22,
+          maxLife: 22,
+          seed: Math.floor(this.vfxRng() * 10000),
+        });
         this.spawnFloatingText(w.x, w.y - 24, spell.name, '#7dd3fc');
         finishInstantCast();
         break;
@@ -1426,6 +1564,19 @@ export class MatchEngine {
           w.y = ey;
           this.spawnBurst(w.x, w.y, accent, 18);
           this.spawnBurst(enemy.x, enemy.y, accent, 18);
+          this.visualEffects.push({
+            kind: 'beam',
+            x: enemy.x,
+            y: enemy.y,
+            x2: w.x,
+            y2: w.y,
+            radius: 18,
+            color: accent,
+            secondaryColor: '#fdf4ff',
+            life: 18,
+            maxLife: 18,
+            seed: Math.floor(this.vfxRng() * 10000),
+          });
           this.addLog(`${w.name} swapped positions with ${enemy.name}!`, 'warn');
         }
         finishInstantCast();
@@ -1480,7 +1631,7 @@ export class MatchEngine {
         if (cfg.special === 'fissure') {
           this.terrain.carveFissure(tx, 26);
           this.applyExplosion(tx, ty, 60, cfg.damage, 6, w.id, cfg.element, false);
-          this.spawnBurst(tx, ty, '#d97706', 30);
+          this.spawnElementalExplosion(tx, ty, 58, cfg.element);
           finishInstantCast();
         } else {
           for (let i = 0; i < cfg.projectileCount + flameExtraProj; i++) {
@@ -1537,6 +1688,17 @@ export class MatchEngine {
           this.spawnFloatingText(w.x, w.y - 26, `+${Math.max(40, cfg.shieldAmount)} Shield`, '#60a5fa');
         }
         this.spawnBurst(w.x, w.y, '#60a5fa', 16);
+        this.visualEffects.push({
+          kind: 'nova',
+          x: w.x,
+          y: w.y,
+          radius: 36,
+          color: w.invulnTurns > 0 ? '#fef08a' : '#60a5fa',
+          secondaryColor: '#ffffff',
+          life: 20,
+          maxLife: 20,
+          seed: Math.floor(this.vfxRng() * 10000),
+        });
         finishInstantCast();
         break;
       }
@@ -1551,6 +1713,7 @@ export class MatchEngine {
           for (const imp of imps) {
             imp.alive = false;
             this.applyExplosion(imp.x, imp.y, 48, 22 + Math.round(imp.hp * 0.3), 7, w.id, 'arcane', false);
+            this.spawnElementalExplosion(imp.x, imp.y, 48, 'arcane');
           }
           if (imps.length === 0) {
             this.applyExplosion(bx, by, 84, 24, 9, w.id, 'arcane', false);
@@ -1558,7 +1721,7 @@ export class MatchEngine {
         } else {
           this.applyExplosion(bx, by, cfg.blastRadius, cfg.damage + bonusDmg, cfg.knockback, w.id, cfg.element, false, w.id);
         }
-        this.spawnBurst(bx, by, accent, 24);
+        this.spawnElementalExplosion(bx, by, Math.max(44, cfg.blastRadius || 48), cfg.element);
         finishInstantCast();
         break;
       }
@@ -2214,6 +2377,41 @@ export class MatchEngine {
         p.trail.push({ x: p.x, y: p.y });
         if (p.trail.length > 14) p.trail.shift();
 
+        // Ambient elemental trail particles (strictly visual-only RNG!)
+        if (p.ageFrames % 2 === 0 && !p.frozenByStaticShield) {
+          const pal = ELEMENT_VFX[p.element] ?? ELEMENT_VFX.normal;
+          const trailKind: ParticleEffect['kind'] =
+            p.element === 'flame'
+              ? this.vfxRng() > 0.45
+                ? 'spark'
+                : 'smoke'
+              : p.element === 'frost'
+                ? 'snowflake'
+                : p.element === 'water'
+                  ? 'droplet'
+                  : p.element === 'nature'
+                    ? 'leaf'
+                    : p.element === 'arcane' || p.element === 'light'
+                      ? 'star'
+                      : 'wisp';
+          this.particles.push({
+            x: p.x + (this.vfxRng() - 0.5) * 6,
+            y: p.y + (this.vfxRng() - 0.5) * 6,
+            vx: -p.vx * 0.14 + (this.vfxRng() - 0.5) * 0.7,
+            vy: -p.vy * 0.14 + (this.vfxRng() - 0.5) * 0.7,
+            radius: trailKind === 'smoke' ? 3 + this.vfxRng() * 3.5 : 1.5 + this.vfxRng() * 2.2,
+            color: trailKind === 'smoke' ? pal.smoke : this.vfxRng() > 0.4 ? pal.mid : pal.core,
+            alpha: 0.9,
+            life: trailKind === 'smoke' ? 22 : 15,
+            maxLife: trailKind === 'smoke' ? 22 : 15,
+            kind: trailKind,
+            rotation: this.vfxRng() * Math.PI * 2,
+            spin: (this.vfxRng() - 0.5) * 0.25,
+            gravity: trailKind === 'smoke' ? -0.03 : p.element === 'water' ? 0.08 : 0.01,
+            additive: trailKind !== 'smoke',
+          });
+        }
+
         // Frozen mid-air by Static Shield (Book of Cogs)
         if (p.frozenByStaticShield) {
           if (p.ageFrames < 90) {
@@ -2391,10 +2589,18 @@ export class MatchEngine {
     this.particles = this.particles.filter((pt) => {
       pt.x += pt.vx;
       pt.y += pt.vy;
-      pt.vy += 0.08;
+      pt.vy += pt.gravity ?? 0.08;
+      if (pt.rotation !== undefined && pt.spin !== undefined) {
+        pt.rotation += pt.spin;
+      }
       pt.life -= 1;
       pt.alpha = Math.max(0, pt.life / pt.maxLife);
       return pt.life > 0;
+    });
+
+    this.visualEffects = this.visualEffects.filter((ef) => {
+      ef.life -= 1;
+      return ef.life > 0;
     });
 
     // Periodic snapshot for smooth timer ticks
@@ -2591,7 +2797,7 @@ export class MatchEngine {
       }
     }
 
-    this.spawnBurst(p.x, p.y, p.color, 20);
+    this.spawnElementalExplosion(p.x, p.y, p.blastRadius || 28, p.element);
   }
 
   applyExplosion(
@@ -3499,6 +3705,121 @@ export class MatchEngine {
     });
   }
 
+  private spawnElementalExplosion(
+    x: number,
+    y: number,
+    blastRadius: number,
+    element: DamageElement
+  ): void {
+    const pal = ELEMENT_VFX[element] ?? ELEMENT_VFX.normal;
+    const rad = Math.max(24, blastRadius);
+    const seed = Math.floor(this.vfxRng() * 10000);
+
+    // Primary expanding shockwave
+    this.visualEffects.push({
+      kind: 'shockwave',
+      x,
+      y,
+      radius: rad * 1.45,
+      color: pal.mid,
+      secondaryColor: pal.core,
+      life: 20,
+      maxLife: 20,
+      seed,
+    });
+
+    // Secondary dramatic flash depending on element
+    if (element === 'storm') {
+      const boltCount = 2;
+      for (let i = 0; i < boltCount; i++) {
+        const a = -Math.PI / 2 + (this.vfxRng() - 0.5) * 1.1;
+        this.visualEffects.push({
+          kind: 'lightning',
+          x,
+          y,
+          x2: x + Math.cos(a) * (rad * 2.2),
+          y2: y + Math.sin(a) * (rad * 2.2),
+          radius: rad,
+          color: pal.core,
+          secondaryColor: pal.mid,
+          life: 14,
+          maxLife: 14,
+          seed: seed + i * 31,
+        });
+      }
+    } else if (element === 'arcane' || element === 'light' || element === 'death') {
+      this.visualEffects.push({
+        kind: 'nova',
+        x,
+        y,
+        radius: rad * 1.2,
+        color: pal.mid,
+        secondaryColor: pal.core,
+        life: 18,
+        maxLife: 18,
+        seed: seed + 17,
+      });
+    }
+
+    // Smoke / mist billow
+    const smokeCount = Math.min(14, Math.max(6, Math.round(rad / 5)));
+    for (let i = 0; i < smokeCount; i++) {
+      const a = this.vfxRng() * Math.PI * 2;
+      const spd = 0.4 + this.vfxRng() * 2.0;
+      const maxLife = 26 + Math.floor(this.vfxRng() * 18);
+      this.particles.push({
+        x: x + (this.vfxRng() - 0.5) * 10,
+        y: y + (this.vfxRng() - 0.5) * 10,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 0.6,
+        radius: 4 + this.vfxRng() * Math.max(4, rad * 0.14),
+        color: pal.smoke,
+        alpha: 0.72,
+        life: maxLife,
+        maxLife,
+        kind: 'smoke',
+        gravity: -0.04,
+        additive: false,
+      });
+    }
+
+    // Crisp elemental sparks / shards / droplets / snowflakes
+    const burstCount = Math.min(28, Math.max(12, Math.round(rad / 2.4)));
+    const particleKind: ParticleEffect['kind'] =
+      element === 'frost'
+        ? 'snowflake'
+        : element === 'water'
+          ? 'droplet'
+          : element === 'stone'
+            ? 'shard'
+            : element === 'nature'
+              ? 'leaf'
+              : element === 'arcane' || element === 'light'
+                ? 'star'
+                : 'spark';
+    for (let i = 0; i < burstCount; i++) {
+      const a = (i / burstCount) * Math.PI * 2 + (this.vfxRng() - 0.5) * 0.35;
+      const spd = 1.6 + this.vfxRng() * (2.6 + rad * 0.06);
+      const maxLife = 18 + Math.floor(this.vfxRng() * 18);
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 1.1,
+        radius: 2 + this.vfxRng() * 3.4,
+        color: this.vfxRng() > 0.35 ? pal.mid : pal.core,
+        alpha: 1,
+        life: maxLife,
+        maxLife,
+        kind: particleKind,
+        rotation: a,
+        spin: (this.vfxRng() - 0.5) * 0.35,
+        gravity: element === 'stone' ? 0.18 : element === 'water' ? 0.14 : 0.07,
+        additive: particleKind !== 'shard' && particleKind !== 'leaf',
+      });
+    }
+  }
+
   private spawnBurst(x: number, y: number, color: string, count: number): void {
     for (let i = 0; i < count; i++) {
       const a = (i / count) * Math.PI * 2 + this.vfxRng() * 0.4;
@@ -3571,6 +3892,8 @@ export class MatchEngine {
       );
     } else if (packet.type === 'UPGRADE_FAMILIAR') {
       this.upgradeFamiliar(packet.wizardId);
+    } else if (packet.type === 'FLIP_FACING') {
+      this.flipFacingImpl(packet.wizardId);
     } else if (packet.type === 'END_TURN') {
       if (this.getActiveWizard()?.id === packet.wizardId) {
         this.endTurn();
@@ -3608,12 +3931,18 @@ export class MatchEngine {
     ctx.scale(zoom, zoom);
     ctx.translate(-camX, -camY);
 
-    // Subtle world boundary dashed box (inspired by screenshot 4)
-    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-    ctx.lineWidth = 3;
-    ctx.setLineDash([14, 10]);
-    ctx.strokeRect(0, 0, worldW, worldH);
-    ctx.setLineDash([]);
+    // Subtle soft atmospheric vignette beyond arena edges (no hard border or wireframe)
+    const leftEdgeGrad = ctx.createLinearGradient(-160, 0, 0, 0);
+    leftEdgeGrad.addColorStop(0, 'rgba(6, 9, 18, 0.55)');
+    leftEdgeGrad.addColorStop(1, 'rgba(6, 9, 18, 0)');
+    ctx.fillStyle = leftEdgeGrad;
+    ctx.fillRect(-1200, -400, 1200, worldH + 900);
+
+    const rightEdgeGrad = ctx.createLinearGradient(worldW, 0, worldW + 160, 0);
+    rightEdgeGrad.addColorStop(0, 'rgba(6, 9, 18, 0)');
+    rightEdgeGrad.addColorStop(1, 'rgba(6, 9, 18, 0.55)');
+    ctx.fillStyle = rightEdgeGrad;
+    ctx.fillRect(worldW, -400, 1200, worldH + 900);
 
     // 2. Destructible Terrain Bitmap
     if (this.terrain.canvas) {
@@ -3621,103 +3950,20 @@ export class MatchEngine {
     }
 
     // 3. Persistent Hazards, Portals & Traps
-    for (const h of this.hazards) {
-      ctx.save();
-      ctx.globalAlpha = 0.28;
-      ctx.fillStyle = h.color;
-      ctx.beginPath();
-      ctx.arc(h.x, h.y, h.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalAlpha = 0.72;
-      ctx.strokeStyle = h.color;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    for (const portal of this.portals) {
-      if (!portal.alive) continue;
-      ctx.save();
-      ctx.strokeStyle = portal.color;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.ellipse(portal.x, portal.y, portal.radius * 0.7, portal.radius, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(192, 132, 252, 0.28)';
-      ctx.fill();
-      ctx.restore();
-    }
-
     const activeWiz = this.getActiveWizard();
-    for (const trap of this.traps) {
-      if (!trap.alive) continue;
-      if (trap.invisibleToEnemies && trap.ownerId !== activeWiz?.id) continue;
-      ctx.save();
-      ctx.fillStyle = trap.color;
-      ctx.strokeStyle = '#090b16';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(trap.x, trap.y, 7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
-    }
+    const timeSec = this.frameCounter / 60;
+    drawHazardsPortalsTraps(ctx, this.hazards, this.portals, this.traps, activeWiz?.id, timeSec);
 
     // 4. Towers
     for (const t of this.towers) {
       if (!t.alive) continue;
-      ctx.save();
-      ctx.fillStyle = t.color;
-      ctx.strokeStyle = '#090b16';
-      ctx.lineWidth = 2.5;
-      ctx.fillRect(t.x - t.width / 2, t.y - t.height / 2, t.width, t.height);
-      ctx.strokeRect(t.x - t.width / 2, t.y - t.height / 2, t.width, t.height);
-      // Battlements
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillRect(t.x - t.width / 2 - 2, t.y - t.height / 2 - 6, 10, 7);
-      ctx.fillRect(t.x + t.width / 2 - 8, t.y - t.height / 2 - 6, 10, 7);
-      // Tower HP
-      ctx.fillStyle = '#fff';
-      ctx.font = 'bold 10px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(`${t.hp}`, t.x, t.y - t.height / 2 - 10);
-      ctx.restore();
+      drawTowerEntity(ctx, t, timeSec);
     }
 
     // 5. Minions
     for (const m of this.minions) {
       if (!m.alive) continue;
-      const isSelectedMinion = this.selectedUnitId === m.id;
-      ctx.save();
-      if (isSelectedMinion) {
-        ctx.strokeStyle = '#ffd447';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.ellipse(m.x, m.y + m.radius, m.radius + 5, 4, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      if (m.flying) {
-        ctx.strokeStyle = 'rgba(224, 242, 254, 0.7)';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.moveTo(m.x - m.radius - 5, m.y - 4);
-        ctx.lineTo(m.x - 2, m.y - 2);
-        ctx.moveTo(m.x + m.radius + 5, m.y - 4);
-        ctx.lineTo(m.x + 2, m.y - 2);
-        ctx.stroke();
-      }
-      ctx.fillStyle = m.classification === 'undead' ? '#581c87' : m.color;
-      ctx.strokeStyle = m.mountable ? '#fbbf24' : '#090b16';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(m.x, m.y, m.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#fff';
-      ctx.font = 'bold 9px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(`${m.name} (${m.hp})`, m.x, m.y - m.radius - 5);
-      ctx.restore();
+      drawMinionEntity(ctx, m, this.selectedUnitId === m.id, timeSec);
     }
 
     // 6. Wizards
@@ -3750,57 +3996,13 @@ export class MatchEngine {
         continue;
       }
       const isCurrent = activeWiz?.id === w.id && this.selectedUnitId === w.id;
+      const bookAccent = w.familiarBookId
+        ? this.bookById.get(w.familiarBookId)?.accentColor ?? w.color
+        : w.color;
 
-      ctx.save();
-      // Active golden ring under feet
-      if (isCurrent) {
-        ctx.strokeStyle = '#ffd447';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.ellipse(w.x, w.y + 12, 16, 5, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-
-      // Shield & Elemental Aura Rings
-      if (w.shield > 0 || w.invulnTurns > 0) {
-        ctx.strokeStyle = w.invulnTurns > 0 ? '#fef08a' : '#60a5fa';
-        ctx.fillStyle = w.invulnTurns > 0 ? 'rgba(254,240,138,0.16)' : 'rgba(96,165,250,0.16)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(w.x, w.y, 20, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-      if (w.flameShieldTurns > 0) {
-        ctx.strokeStyle = 'rgba(249, 115, 22, 0.85)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(w.x, w.y, 23, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      if (w.staticShieldTurns > 0) {
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
-        ctx.setLineDash([4, 3]);
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(w.x, w.y, 25, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-      if (w.windShieldTurns > 0) {
-        ctx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.arc(w.x, w.y, 22, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      if (w.iceShieldCharges > 0) {
-        ctx.strokeStyle = 'rgba(186, 230, 253, 0.9)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(w.x, w.y, 18, 0, Math.PI * 2);
-        ctx.stroke();
-      }
+      // Floating Familiar Spirit beside wizard + Ground contact shadow + shields
+      drawWizardFamiliar(ctx, w, bookAccent, timeSec);
+      drawWizardAuras(ctx, w, isCurrent, timeSec);
 
       // Animated Paper-Doll Wizard Outfit
       drawWizardOutfit(ctx, w.x, w.y, w.facing, w.outfit ?? DEFAULT_WIZARD_OUTFIT, {
@@ -3809,227 +4011,80 @@ export class MatchEngine {
         flying: w.flying || w.shiningPowerActive,
         walking: Math.abs(w.vx) > 0.25 && w.grounded,
         casting: isCurrent && aim.isCharging,
-        timeSec: this.frameCounter / 60,
+        timeSec,
       });
-
-      // Overhead Name + HP
-      ctx.font = 'bold 11px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#090b16';
-      ctx.fillText(`${w.name} (${w.hp})`, w.x + 1, w.y - 33);
-      ctx.fillStyle = isCurrent ? '#ffd447' : '#f8fafc';
-      ctx.fillText(`${w.name} (${w.hp})`, w.x, w.y - 34);
-      ctx.restore();
     }
 
-    // 7. Aim Trajectory Preview / Targeting Reticle / Charge Gauge / Last Shot Ghost
+    // 7. Authentic Arcanists Aim Trajectory / Tapered Power Bar / Range & Placement Overlay
     const selectedMinion = this.getSelectedMinion();
     if (
       activeWiz &&
       activeWiz.alive &&
       this.phase === 'aiming' &&
-      activeWiz.controller === 'human' &&
-      aim.showTrajectory
+      activeWiz.controller === 'human'
     ) {
-      if (selectedMinion) {
-        if (aim.isCharging) {
-          const pct = Math.max(0.05, Math.min(1, aim.power / 100));
-          const gaugeColor = pct < 0.45 ? '#4ade80' : pct < 0.8 ? '#facc15' : '#f87171';
-          ctx.save();
-          ctx.strokeStyle = gaugeColor;
-          ctx.lineWidth = 4;
-          ctx.beginPath();
-          ctx.arc(selectedMinion.x, selectedMinion.y, 24, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
-          ctx.stroke();
-          ctx.restore();
-        }
-        ctx.save();
-        ctx.strokeStyle = '#ffd447';
-        ctx.lineWidth = 1.6;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.moveTo(selectedMinion.x, selectedMinion.y);
-        ctx.lineTo(
-          selectedMinion.x + Math.cos(aim.angleRad) * 48,
-          selectedMinion.y + Math.sin(aim.angleRad) * 48
-        );
-        ctx.stroke();
-        ctx.restore();
-      } else {
-        const cfg = this.combatById.get(aim.selectedSpellId);
+      const cfg = this.combatById.get(aim.selectedSpellId) ?? null;
       const prevShot = activeWiz.lastShot ?? aim.lastShot;
+      const archetype = cfg?.archetype ?? null;
+      const origin = computeSpellOrigin(activeWiz.x, activeWiz.y, aim.angleRad, aim.altExtend, (x, y) =>
+        this.terrain.isSolid(x, y)
+      );
+      const previewPower = archetype === 'projectile-bolt' ? 90 : aim.power;
+      const launchSpeed =
+        archetype === 'projectile-bolt'
+          ? BOLT_MUZZLE_SPEED
+          : (previewPower / 100) * MAX_LAUNCH_SPEED;
+      const targetValidation =
+        cfg && cfg.archetype.startsWith('targeted')
+          ? this.validateTargetedCast(activeWiz, aim.selectedSpellId, aim.targetX, aim.targetY)
+          : { ok: true, maxRange: Infinity };
 
-      // Subtle last-shot ghost ray & power length marker
-      if (prevShot && cfg && cfg.archetype.startsWith('projectile')) {
-        const ghostLen = 28 + (prevShot.power / 100) * 44;
-        ctx.save();
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.moveTo(activeWiz.x, activeWiz.y - 8);
-        ctx.lineTo(
-          activeWiz.x + Math.cos(prevShot.angleRad) * ghostLen,
-          activeWiz.y - 8 + Math.sin(prevShot.angleRad) * ghostLen
-        );
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.restore();
+      drawArcanistsAimOverlay(ctx, {
+        wizard: activeWiz,
+        selectedMinion,
+        archetype,
+        angleRad: aim.angleRad,
+        power: aim.power,
+        isCharging: aim.isCharging,
+        targetX: aim.targetX,
+        targetY: aim.targetY,
+        arrowTargetX: aim.arrowTargetX,
+        arrowTargetY: aim.arrowTargetY,
+        altExtend: aim.altExtend,
+        bombFuseSeconds: aim.bombFuseSeconds,
+        showTrajectory: aim.showTrajectory,
+        prevShot,
+        origin,
+        launchSpeed,
+        wind: this.wind,
+        gravityScale: cfg?.gravityScale ?? 1,
+        windScale: cfg?.windScale ?? 0.45,
+        blastRadius: cfg?.blastRadius ?? 36,
+        isSolid: (x, y) => this.terrain.isSolid(x, y),
+        targetValidation,
+        timeSec,
+      });
+    }
+
+    // 7b. Wizard Overhead HP/Shield Bars & Nameplates drawn cleanly above aim overlays
+    for (const w of this.wizards) {
+      if (!w.alive) continue;
+      if (ntpsHideEnemies && activeWiz && w.id !== activeWiz.id && w.team !== activeWiz.team) {
+        continue;
       }
-
-      // Alt-extend origin ring + tether
-      if (aim.altExtend && cfg && (cfg.archetype.startsWith('projectile') || cfg.archetype === 'personal-flash' || cfg.archetype === 'personal-melee')) {
-        const ext = computeSpellOrigin(activeWiz.x, activeWiz.y, aim.angleRad, true, (x, y) =>
-          this.terrain.isSolid(x, y)
-        );
-        ctx.save();
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 1.8;
-        ctx.setLineDash([3, 3]);
-        ctx.beginPath();
-        ctx.moveTo(activeWiz.x, activeWiz.y - 8);
-        ctx.lineTo(ext.x, ext.y);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.beginPath();
-        ctx.arc(ext.x, ext.y, 6, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Marked target crosshair for 2-stage homing arrows
-      if (cfg?.archetype === 'projectile-arrow' && aim.arrowTargetX !== null && aim.arrowTargetY !== null) {
-        const ax = aim.arrowTargetX;
-        const ay = aim.arrowTargetY;
-        ctx.save();
-        ctx.strokeStyle = '#fb923c';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(ax, ay, 14, 0, Math.PI * 2);
-        ctx.moveTo(ax - 20, ay);
-        ctx.lineTo(ax + 20, ay);
-        ctx.moveTo(ax, ay - 20);
-        ctx.lineTo(ax, ay + 20);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Circular Hold-LMB power charge gauge around active wizard
-      if (aim.isCharging) {
-        const pct = Math.max(0.05, Math.min(1, aim.power / 100));
-        const gaugeColor = pct < 0.45 ? '#4ade80' : pct < 0.8 ? '#facc15' : '#f87171';
-        ctx.save();
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.78)';
-        ctx.lineWidth = 6;
-        ctx.beginPath();
-        ctx.arc(activeWiz.x, activeWiz.y - 4, 28, 0, Math.PI * 2);
-        ctx.stroke();
-
-        ctx.strokeStyle = gaugeColor;
-        ctx.lineWidth = 4.5;
-        ctx.beginPath();
-        ctx.arc(
-          activeWiz.x,
-          activeWiz.y - 4,
-          28,
-          -Math.PI / 2,
-          -Math.PI / 2 + Math.PI * 2 * pct
-        );
-        ctx.stroke();
-
-        ctx.font = 'bold 11px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = gaugeColor;
-        ctx.fillText(`${Math.round(aim.power)}%`, activeWiz.x, activeWiz.y - 46);
-        ctx.restore();
-      }
-
-      if (cfg && cfg.archetype.startsWith('targeted')) {
-        ctx.save();
-        ctx.strokeStyle = '#ffd447';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(aim.targetX, aim.targetY, 16, 0, Math.PI * 2);
-        ctx.moveTo(aim.targetX - 22, aim.targetY);
-        ctx.lineTo(aim.targetX + 22, aim.targetY);
-        ctx.moveTo(aim.targetX, aim.targetY - 22);
-        ctx.lineTo(aim.targetX, aim.targetY + 22);
-        ctx.stroke();
-        ctx.restore();
-      } else if (cfg && cfg.archetype.startsWith('projectile')) {
-        const previewPower = cfg.archetype === 'projectile-bolt' ? 90 : aim.power;
-        const speed =
-          cfg.archetype === 'projectile-bolt'
-            ? BOLT_MUZZLE_SPEED
-            : (previewPower / 100) * MAX_LAUNCH_SPEED;
-        const origin = computeSpellOrigin(activeWiz.x, activeWiz.y, aim.angleRad, aim.altExtend, (x, y) =>
-          this.terrain.isSolid(x, y)
-        );
-        let px = origin.x;
-        let py = origin.y;
-        let pvx = Math.cos(aim.angleRad) * speed;
-        let pvy = Math.sin(aim.angleRad) * speed;
-
-        ctx.save();
-        for (let step = 0; step < 26; step++) {
-          pvx += this.wind * cfg.windScale;
-          pvy += GRAVITY * cfg.gravityScale;
-          px += pvx;
-          py += pvy;
-          if (step % 2 === 0) {
-            ctx.fillStyle = `rgba(255, 212, 71, ${Math.max(0.15, 0.9 - step * 0.03)})`;
-            ctx.beginPath();
-            ctx.arc(px, py, 2.6, 0, Math.PI * 2);
-            ctx.fill();
-          }
-          if (this.terrain.isSolid(px, py)) break;
-        }
-
-        if (cfg.archetype === 'projectile-bomb') {
-          ctx.font = 'bold 11px sans-serif';
-          ctx.fillStyle = '#fca5a5';
-          ctx.textAlign = 'center';
-          ctx.fillText(`Fuse ${aim.bombFuseSeconds}s`, origin.x, origin.y - 12);
-        }
-        ctx.restore();
-      }
-      }
+      const isCurrent = activeWiz?.id === w.id && this.selectedUnitId === w.id;
+      const shelter = findShelteringTower(w, this.towers);
+      drawWizardOverheadHud(ctx, w, shelter, isCurrent);
     }
 
     // 8. Projectiles
     for (const p of this.projectiles) {
-      ctx.save();
-      // Trail
-      if (p.trail.length > 1) {
-        ctx.strokeStyle = p.color;
-        ctx.lineWidth = 3;
-        ctx.globalAlpha = 0.55;
-        ctx.beginPath();
-        ctx.moveTo(p.trail[0].x, p.trail[0].y);
-        for (const pt of p.trail) ctx.lineTo(pt.x, pt.y);
-        ctx.stroke();
-      }
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = p.color;
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
+      drawSpellProjectile(ctx, p, timeSec);
     }
 
-    // 9. Particles & Floating Numbers
-    for (const pt of this.particles) {
-      ctx.save();
-      ctx.globalAlpha = pt.alpha;
-      ctx.fillStyle = pt.color;
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, pt.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
+    // 9. Shockwaves, Lightning, Particles & Floating Numbers
+    drawVisualEffects(ctx, this.visualEffects);
+    drawEnhancedParticles(ctx, this.particles);
 
     for (const ft of this.floatingTexts) {
       ctx.save();
@@ -4044,24 +4099,7 @@ export class MatchEngine {
     }
 
     // 10. Animated Liquid Plane (Water / Lava / Acid / Void)
-    ctx.save();
-    ctx.globalAlpha = 0.72;
-    const liqGrad = ctx.createLinearGradient(0, this.waterY, 0, worldH + 120);
-    liqGrad.addColorStop(0, palette.liquidTop);
-    liqGrad.addColorStop(1, palette.liquidDeep);
-    ctx.fillStyle = liqGrad;
-    ctx.fillRect(-300, this.waterY, worldW + 600, worldH - this.waterY + 240);
-    ctx.globalAlpha = 0.9;
-    ctx.strokeStyle = '#e0f2fe';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    const wavePhase = (this.frameCounter / 60) * 3.2;
-    ctx.moveTo(-300, this.waterY);
-    for (let wx = -260; wx <= worldW + 300; wx += 40) {
-      ctx.lineTo(wx, this.waterY + Math.sin(wx * 0.03 + wavePhase) * 2.4);
-    }
-    ctx.stroke();
-    ctx.restore();
+    drawLiquidPlane(ctx, this.waterY, worldW, worldH, palette, this.settings.mapStyle, timeSec);
 
     ctx.restore();
   }
