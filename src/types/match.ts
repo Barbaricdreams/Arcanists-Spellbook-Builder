@@ -1,17 +1,34 @@
-export type AppScreen = 'spell-selection' | 'lobby' | 'match-setup' | 'match';
+export type AppScreen =
+  | 'spell-selection'
+  | 'lobby'
+  | 'match-setup'
+  | 'match'
+  | 'character-creation'
+  | 'replay';
 
 export type MapStyleId =
+  // Canonical 17 Maps
   | 'grassy-hills'
-  | 'arcane-crystals'
+  | 'giants-mountains'
+  | 'elven-isles'
+  | 'goblin-caves'
+  | 'murky-swamp'
   | 'graveyard'
   | 'sky-castles'
-  | 'volcano'
   | 'mos-le-harmless'
+  | 'arcane-crystals'
+  | 'snowy-hills'
+  | 'ocean-floor'
+  | 'dark-fortress'
+  | 'wasteland'
+  | 'space-nexus'
+  | 'kharazi-jungle'
+  | 'alien-world'
+  | 'ghostly-halls'
+  // Legacy Aliases (backwards compatibility)
+  | 'volcano'
   | 'snowy-peaks'
-  | 'goblin-caves'
   | 'desert-sands'
-  | 'murky-swamp'
-  | 'elven-isles'
   | 'cosmos-void';
 
 export type ArmageddonType =
@@ -22,9 +39,56 @@ export type ArmageddonType =
   | 'acid-storm'
   | 'blizzard'
   | 'comet-shower'
-  | 'fissure-quake';
+  | 'fissure-quake'
+  | 'storm'
+  | 'rain-of-chaos'
+  | 'sky-ray'
+  | 'summon-monkeys'
+  | 'arcane-arrows'
+  | 'presents'
+  | 'rain-of-clams'
+  | 'rain-of-fire'
+  | 'arcane-meteor'
+  | 'summon-wolf'
+  | 'shooting-stars'
+  | 'duplication';
 
-export type GameMode = 'ffa' | 'teams' | 'sandbox';
+export type WizardHatId =
+  | 'pointed'
+  | 'hood'
+  | 'crown'
+  | 'horns'
+  | 'pirate'
+  | 'santa'
+  | 'lich-skull'
+  | 'halo';
+export type WizardHeadId = 'classic' | 'bearded' | 'visor' | 'masked' | 'skull' | 'elven';
+export type WizardRobeId = 'classic' | 'battlemage' | 'cloak' | 'scholar' | 'archlich' | 'plate';
+export type WizardLeftHandId = 'none' | 'orb' | 'grimoire' | 'shield' | 'lantern';
+export type WizardRightHandId = 'staff' | 'wand' | 'scepter' | 'scythe' | 'runeblade';
+
+export interface WizardOutfit {
+  hat: WizardHatId;
+  head: WizardHeadId;
+  robe: WizardRobeId;
+  leftHand: WizardLeftHandId;
+  rightHand: WizardRightHandId;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+}
+
+export type EngineSoundEvent =
+  | { type: 'launch'; element: DamageElement }
+  | { type: 'explosion'; element: DamageElement; radius: number }
+  | { type: 'splash' }
+  | { type: 'lightning' }
+  | { type: 'teleport' }
+  | { type: 'victory' };
+
+export type GameMode = 'ffa' | 'teams' | 'sandbox' | 'multi-controlled' | 'tournament';
+export type WhoCanJoin = 'invite-only' | 'clan' | 'friends' | 'similar-rating' | 'open';
+export type ElementalsLevel = 0 | 1 | 2 | 3 | 4 | 5;
 export type AIDifficulty = 'easy' | 'normal' | 'archmage';
 export type PlayerController = 'human' | 'ai' | 'remote';
 export type DamageElement =
@@ -37,13 +101,46 @@ export type DamageElement =
   | 'frost'
   | 'stone'
   | 'nature'
-  | 'storm';
+  | 'storm'
+  | 'blood';
+
+export type ArenaSeason = 'spring' | 'summer' | 'autumn' | 'winter' | null;
+
+export interface PortalEntity {
+  id: string;
+  ownerId: string;
+  kind: 'arcane-portal' | 'wormhole';
+  x: number;
+  y: number;
+  linkedPortalId: string | null;
+  radius: number;
+  turnsRemaining: number;
+  color: string;
+  alive: boolean;
+}
+
+export interface TrapEntity {
+  id: string;
+  ownerId: string;
+  team: number;
+  kind: 'arcane-glyph' | 'arcane-sigil' | 'sand-trap' | 'conductor-rod' | 'present';
+  x: number;
+  y: number;
+  radius: number;
+  damage: number;
+  invisibleToEnemies: boolean;
+  turnsRemaining: number;
+  color: string;
+  alive: boolean;
+}
 
 export interface MatchSettings {
   maxPlayers: number;
   startingHealth: number;
   turnSeconds: number;
   countdownSeconds: number;
+  turnDelaySeconds: number;
+  windEnabled: boolean;
   mapWidthPct: number;
   mapHeightPct: number;
   seed: number;
@@ -58,7 +155,19 @@ export interface MatchSettings {
   noMovement: boolean;
   noFamiliar: boolean;
   randomSpellbooks: boolean;
-  elementals5: boolean;
+  elementalsLevel: ElementalsLevel;
+  mirror: boolean;
+  arcaneMonster: boolean;
+  ntps: boolean;
+  watchtower: boolean;
+  originalSpellsOnly: boolean;
+  dynamicSpellbooks: boolean;
+  chooseBooks: boolean;
+  bannedBookIds: string[];
+  bannedSpellIds: string[];
+  autoIncludeSpellIds: string[];
+  whoCanJoin: WhoCanJoin;
+  spectatorsEnabled: boolean;
 }
 
 export interface LobbyPlayerSlot {
@@ -72,7 +181,24 @@ export interface LobbyPlayerSlot {
   ready: boolean;
   color: string;
   peerId?: string;
+  outfit?: WizardOutfit;
+  sessionToken?: string;
+  disconnected?: boolean;
 }
+
+export interface SpectatorInfo {
+  peerId: string;
+  name: string;
+}
+
+export type ChatChannel =
+  | 'lobby'
+  | 'game'
+  | 'team'
+  | 'private'
+  | 'clan'
+  | 'invites'
+  | 'spectator';
 
 export interface MatchScheme {
   id: string;
@@ -87,6 +213,32 @@ export interface ChatMessage {
   text: string;
   timestamp: string;
   system?: boolean;
+  channel?: ChatChannel;
+}
+
+export type MinionClassification = 'arcane' | 'living' | 'undead' | 'soulless';
+
+export interface MinionAbilityDef {
+  id: string;
+  name: string;
+  kind:
+    | 'melee'
+    | 'projectile'
+    | 'bolt'
+    | 'self-destruct'
+    | 'tunnel'
+    | 'teleport-owner'
+    | 'heal'
+    | 'gust';
+  damage: number;
+  healing?: number;
+  blastRadius: number;
+  knockback: number;
+  element: DamageElement;
+  projectileCount?: number;
+  minFamiliarLevel?: number;
+  familiarBookId?: string;
+  description: string;
 }
 
 export interface WizardEntity {
@@ -94,6 +246,8 @@ export interface WizardEntity {
   name: string;
   team: number;
   color: string;
+  outfit?: WizardOutfit;
+  arcaneMonster?: boolean;
   controller: PlayerController;
   aiDifficulty: AIDifficulty;
   peerId?: string;
@@ -119,17 +273,33 @@ export interface WizardEntity {
   soulJarUsed: boolean;
   flying: boolean;
   mountedName: string | null;
+  mountedOnId: string | null;
+  dismountCooldownFrames: number;
+  standingOnUnitId: string | null;
   lichForm: boolean;
   invulnTurns: number;
   energiserTurns: number;
   energiserPermanent: boolean;
   flameShieldTurns: number;
   windShieldTurns: number;
+  staticShieldTurns: number;
+  iceShieldCharges: number;
+  stormShieldTurns: number;
+  shiningPowerActive: boolean;
   zeroShieldTurns: number;
   frozenTurns: number;
+  bleedTurns: number;
+  bleedDamage: number;
+  bleedOwnerId: string | null;
+  chilledTurns: number;
+  bearFormTurns: number;
+  santaFormTurns: number;
+  apparitionTurns: number;
   damageDealt: number;
   spellsCast: number;
   kills: number;
+  countdownBankSeconds: number;
+  lastShot: { angleRad: number; power: number; spellId: string } | null;
   lastTurnSnapshot: {
     x: number;
     y: number;
@@ -145,10 +315,17 @@ export interface MinionEntity {
   spellId: string;
   name: string;
   icon: string;
+  classification: MinionClassification;
   x: number;
   y: number;
   vx: number;
   vy: number;
+  facing: 1 | -1;
+  grounded: boolean;
+  radius: number;
+  speed: number;
+  jumpHigh: number;
+  jumpLong: number;
   hp: number;
   maxHp: number;
   damage: number;
@@ -157,6 +334,15 @@ export interface MinionEntity {
   isImp: boolean;
   hasDecayAura: boolean;
   mountable: boolean;
+  waterWalk: boolean;
+  immunities: DamageElement[];
+  healedBy: DamageElement[];
+  abilities: MinionAbilityDef[];
+  actedThisTurn: boolean;
+  spawnedThisTurn: boolean;
+  riderId: string | null;
+  mountedOnId: string | null;
+  standingOnUnitId: string | null;
   color: string;
   alive: boolean;
   turnsRemaining: number;
@@ -179,6 +365,12 @@ export interface TowerEntity {
   hasDecayAura: boolean;
   quakeImmune: boolean;
   arcaneAbsorb: boolean;
+  snowHeal: boolean;
+  floatingAscent: boolean;
+  canRoll: boolean;
+  dispelAura: boolean;
+  isWatchtower: boolean;
+  crumbleOnTurn: number | null;
   color: string;
   alive: boolean;
 }
@@ -214,12 +406,37 @@ export interface ProjectileEntity {
   color: string;
   ageFrames: number;
   trail: Array<{ x: number; y: number }>;
+  isBolt?: boolean;
+  volleyId?: string;
+  isWaterDroplet?: boolean;
+  stickyUnitId?: string | null;
+  arrowStage?: 'launch' | 'turn' | 'lock' | 'exhausted';
+  arrowTargetX?: number;
+  arrowTargetY?: number;
+  arrowTurnRadius?: number;
+  arrowPassesLeft?: number;
+  arrowPrevDist?: number;
+  arrowSpeed?: number;
+  frozenByStaticShield?: boolean;
+  portalCooldownFrames?: number;
+  isFreshWater?: boolean;
+  whisperPhaseFrames?: number;
+  allowSelfArcane?: boolean;
 }
 
 export interface HazardEntity {
   id: string;
   ownerId: string;
-  kind: 'aura' | 'napalm' | 'flame-wall' | 'rising-star' | 'volcano' | 'black-hole' | 'mist';
+  kind:
+    | 'aura'
+    | 'napalm'
+    | 'flame-wall'
+    | 'rising-star'
+    | 'volcano'
+    | 'black-hole'
+    | 'mist'
+    | 'vortex'
+    | 'sanctuary';
   x: number;
   y: number;
   radius: number;
@@ -262,10 +479,17 @@ export interface MatchLogEntry {
 
 export interface MatchUiSnapshot {
   turnNumber: number;
+  maxTurns: number;
   activeWizardId: string;
   phase: 'aiming' | 'resolving' | 'turn-transition' | 'finished';
   timeLeftSeconds: number;
+  countdownBankSeconds: number;
+  usingCountdownBank: boolean;
+  turnDelayRemainingSeconds: number;
   wind: number;
+  windEnabled: boolean;
+  zeroShieldActive: boolean;
+  noMovementLocked: boolean;
   waterY: number;
   worldWidth: number;
   worldHeight: number;
@@ -277,11 +501,103 @@ export interface MatchUiSnapshot {
   logs: MatchLogEntry[];
   winnerLabel: string | null;
   selectedSpellId: string;
+  selectedUnitId: string;
+  selectedMinionAbilityId: string | null;
+  activeMinionCount: number;
+  maxMinionCap: number;
+  arenaSeason: ArenaSeason;
+  portals: PortalEntity[];
+  traps: TrapEntity[];
 }
 
 export type TurnActionPacket =
   | { type: 'MOVE_POS'; wizardId: string; x: number; y: number; vx: number; vy: number; facing: 1 | -1; grounded: boolean }
-  | { type: 'CAST_SPELL'; wizardId: string; spellId: string; angleRad: number; power: number; targetX: number; targetY: number }
+  | { type: 'MOVE_INPUT'; wizardId: string; dx: -1 | 0 | 1; jump: 'none' | 'high' | 'long' }
+  | {
+      type: 'CAST_SPELL';
+      wizardId: string;
+      spellId: string;
+      angleRad: number;
+      power: number;
+      targetX: number;
+      targetY: number;
+      altExtend?: boolean;
+      fuseSeconds?: number;
+    }
+  | { type: 'SELECT_UNIT'; wizardId: string; unitId: string }
+  | {
+      type: 'MOVE_MINION';
+      wizardId: string;
+      minionId: string;
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      facing: 1 | -1;
+      grounded: boolean;
+    }
+  | {
+      type: 'MINION_ABILITY';
+      wizardId: string;
+      minionId: string;
+      abilityId: string;
+      angleRad: number;
+      power: number;
+      targetX: number;
+      targetY: number;
+    }
   | { type: 'UPGRADE_FAMILIAR'; wizardId: string }
   | { type: 'END_TURN'; wizardId: string }
   | { type: 'SURRENDER'; wizardId: string };
+
+export interface LockstepFramePacket {
+  seq: number;
+  turnNumber: number;
+  frameTick: number;
+  packet: TurnActionPacket;
+}
+
+export interface TurnChecksumInfo {
+  turnNumber: number;
+  activeWizardIndex: number;
+  frameTick: number;
+  hash: number;
+}
+
+export interface SyncStateSnapshot {
+  version: 1;
+  rngState: number;
+  vfxRngState: number;
+  idSeq: number;
+  frameCounter: number;
+  turnNumber: number;
+  activeWizardIndex: number;
+  phase: MatchUiSnapshot['phase'];
+  turnTimerSeconds: number;
+  turnDelayRemaining: number;
+  usingCountdownBank: boolean;
+  transitionFrames: number;
+  wind: number;
+  waterY: number;
+  winnerLabel: string | null;
+  arenaSeason: ArenaSeason;
+  selectedSpellId: string;
+  selectedUnitId: string;
+  selectedMinionAbilityId: string | null;
+  solidMaskLength: number;
+  solidMaskRle: number[];
+  wizards: WizardEntity[];
+  minions: MinionEntity[];
+  towers: TowerEntity[];
+  hazards: HazardEntity[];
+  portals: PortalEntity[];
+  traps: TrapEntity[];
+  replayLog: ReplayEntry[];
+  stateHash: number;
+}
+
+export type ReplayEntry = { f: number } & (
+  | { type: 'packet'; packet: TurnActionPacket }
+  | { type: 'move'; dx: number; jump: 'none' | 'short' | 'high' | 'long' }
+  | { type: 'undo' }
+);

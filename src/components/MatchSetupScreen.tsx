@@ -7,6 +7,7 @@ import {
   Link2,
   Play,
   Send,
+  Settings,
   Trash2,
 } from 'lucide-react';
 import type { PresetBuild, Spell, Spellbook } from '../types/spells';
@@ -25,6 +26,7 @@ import {
 } from '../utils/matchStorage';
 import { TerrainEngine } from '../engine/terrain';
 import { VerticalSpellbookSidebar } from './VerticalSpellbookSidebar';
+import { BanPickerModal } from './BanPickerModal';
 
 interface MatchSetupScreenProps {
   settings: MatchSettings;
@@ -49,6 +51,7 @@ interface MatchSetupScreenProps {
   onCopyInviteLink: () => void;
   onBackToLobby: () => void;
   onEditSpellbook: () => void;
+  onOpenSettings: () => void;
   onStartMatch: () => void;
   onToggleClientReady: () => void;
 }
@@ -76,6 +79,7 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
   onCopyInviteLink,
   onBackToLobby,
   onEditSpellbook,
+  onOpenSettings,
   onStartMatch,
   onToggleClientReady,
 }) => {
@@ -83,6 +87,7 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
   const [schemeDrawer, setSchemeDrawer] = useState<'none' | 'save' | 'load'>('none');
   const [schemeName, setSchemeName] = useState('');
   const [chatInput, setChatInput] = useState('');
+  const [banPickerOpen, setBanPickerOpen] = useState(false);
 
   // Render live Canvas terrain preview whenever mapStyle, seed, or dimensions change
   useEffect(() => {
@@ -189,21 +194,27 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
 
                 {idx > 0 && !readOnly && (
                   <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                    <select
-                      className="game-select-sm"
-                      value={slot.controller}
-                      onChange={(e) => {
-                        const ctrl = e.target.value as LobbyPlayerSlot['controller'];
-                        updateSlot(idx, {
-                          controller: ctrl,
-                          ready: ctrl === 'ai' || ctrl === 'human',
-                        });
-                      }}
-                    >
-                      <option value="ai">AI Bot</option>
-                      <option value="human">Hotseat Human</option>
-                      {isOnlineHost && <option value="remote">Online P2P</option>}
-                    </select>
+                    {settings.gameMode === 'multi-controlled' ? (
+                      <span className="game-badge gold" title="Local Multi-Control active">
+                        Local Multi-Control
+                      </span>
+                    ) : (
+                      <select
+                        className="game-select-sm"
+                        value={slot.controller}
+                        onChange={(e) => {
+                          const ctrl = e.target.value as LobbyPlayerSlot['controller'];
+                          updateSlot(idx, {
+                            controller: ctrl,
+                            ready: ctrl === 'ai' || ctrl === 'human',
+                          });
+                        }}
+                      >
+                        <option value="ai">AI Bot</option>
+                        <option value="human">Hotseat Human</option>
+                        {isOnlineHost && <option value="remote">Online P2P</option>}
+                      </select>
+                    )}
 
                     {slot.controller === 'ai' && (
                       <select
@@ -245,6 +256,11 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
                 {idx === 0 && (
                   <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
                     Uses your active {loadoutIds.length}-spell Grimoire
+                    {(settings.bannedBookIds.length > 0 ||
+                      settings.bannedSpellIds.length > 0 ||
+                      settings.originalSpellsOnly) && (
+                      <span style={{ color: '#fbbf24' }}> (filters applied at start)</span>
+                    )}
                   </div>
                 )}
               </div>
@@ -293,6 +309,14 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
               >
                 <FolderOpen size={13} />
                 Load ({schemes.length})
+              </button>
+              <button
+                type="button"
+                className="game-btn game-btn-sm"
+                onClick={onOpenSettings}
+                title="Audio & Keybind Settings"
+              >
+                <Settings size={13} />
               </button>
             </div>
           </div>
@@ -386,7 +410,7 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
                 ))}
               </div>
 
-              {/* Row: Time (Seconds) */}
+              {/* Row: Time (Seconds) + Countdown & Delay */}
               <div className="option-row-label">Time (Seconds)</div>
               <div className="option-row-controls">
                 {[20, 30, 45, 60, 90].map((sec) => (
@@ -400,6 +424,40 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
                     {sec}s
                   </button>
                 ))}
+                <span className="opt-divider" />
+                <label className="opt-inline-label" title="Reserve chess-clock bank drained only after turn timer hits 0">
+                  Bank:
+                  <select
+                    className="game-select-sm"
+                    disabled={readOnly}
+                    value={settings.countdownSeconds}
+                    onChange={(e) =>
+                      onUpdateSettings({ ...settings, countdownSeconds: Number(e.target.value) })
+                    }
+                  >
+                    <option value={0}>0s</option>
+                    <option value={60}>60s</option>
+                    <option value={120}>120s</option>
+                    <option value={180}>180s</option>
+                    <option value={300}>300s</option>
+                  </select>
+                </label>
+                <label className="opt-inline-label" title="Turn-start grace buffer before movement and casting unlock">
+                  Delay:
+                  <select
+                    className="game-select-sm"
+                    disabled={readOnly}
+                    value={settings.turnDelaySeconds}
+                    onChange={(e) =>
+                      onUpdateSettings({ ...settings, turnDelaySeconds: Number(e.target.value) })
+                    }
+                  >
+                    <option value={0}>0s</option>
+                    <option value={2}>2s</option>
+                    <option value={3}>3s</option>
+                    <option value={5}>5s</option>
+                  </select>
+                </label>
               </div>
 
               {/* Row: Map Generation */}
@@ -465,7 +523,7 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
                 </button>
               </div>
 
-              {/* Row: Map Style (12 clickable styles) */}
+              {/* Row: Map Style (17 Canonical Maps) */}
               <div className="option-row-label">Map Style</div>
               <div className="option-row-controls">
                 {MAP_STYLE_CATALOG.map((m) => (
@@ -474,7 +532,14 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
                     type="button"
                     disabled={readOnly}
                     className={`opt-chip ${settings.mapStyle === m.id ? 'is-selected' : ''}`}
-                    onClick={() => onUpdateSettings({ ...settings, mapStyle: m.id })}
+                    onClick={() =>
+                      onUpdateSettings({
+                        ...settings,
+                        mapStyle: m.id,
+                        armageddon: m.defaultArmageddon,
+                        ftt: m.id === 'dark-fortress' ? true : settings.ftt,
+                      })
+                    }
                     title={m.description}
                   >
                     <span
@@ -573,16 +638,137 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
                   className={`opt-chip ${settings.randomSpellbooks ? 'is-selected' : ''}`}
                   onClick={() => toggleFlag('randomSpellbooks')}
                 >
-                  Random Spellbooks
+                  Unique Random Spellbooks
+                </button>
+                <span className="opt-chip" style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                  Elementals
+                  <select
+                    disabled={readOnly}
+                    value={settings.elementalsLevel}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        ...settings,
+                        elementalsLevel: Number(e.target.value) as MatchSettings['elementalsLevel'],
+                      })
+                    }
+                  >
+                    {[0, 1, 2, 3, 4, 5].map((lv) => (
+                      <option key={lv} value={lv}>
+                        {lv === 0 ? 'Off' : `Lv ${lv}`}
+                      </option>
+                    ))}
+                  </select>
+                </span>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  className={`opt-chip ${settings.windEnabled ? 'is-selected' : ''}`}
+                  onClick={() => toggleFlag('windEnabled')}
+                  title="Toggle wind acceleration across rounds"
+                >
+                  Wind {settings.windEnabled ? 'On' : 'Off'}
                 </button>
                 <button
                   type="button"
                   disabled={readOnly}
-                  className={`opt-chip ${settings.elementals5 ? 'is-selected' : ''}`}
-                  onClick={() => toggleFlag('elementals5')}
+                  className={`opt-chip ${settings.ftt ? 'is-selected' : ''}`}
+                  onClick={() => toggleFlag('ftt')}
+                  title="First Turn Teleport: Turn 0 lets every Arcanist cast Arcane Gate to choose starting ground"
                 >
-                  Elementals 5
+                  FTT
                 </button>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  className={`opt-chip ${settings.mirror ? 'is-selected' : ''}`}
+                  onClick={() => toggleFlag('mirror')}
+                  title="All players copy the host's spellbook"
+                >
+                  Mirror
+                </button>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  className={`opt-chip ${settings.arcaneMonster ? 'is-selected' : ''}`}
+                  onClick={() => toggleFlag('arcaneMonster')}
+                  title="Host becomes a 500 HP Arcane Monster"
+                >
+                  Arcane Monster
+                </button>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  className={`opt-chip ${settings.ntps ? 'is-selected' : ''}`}
+                  onClick={() => toggleFlag('ntps')}
+                  title="Secret spawn selection on your half before Turn 1"
+                >
+                  NTPS
+                </button>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  className={`opt-chip ${settings.watchtower ? 'is-selected' : ''}`}
+                  onClick={() => toggleFlag('watchtower')}
+                  title="Non-first players start in a crumbling Watchtower"
+                >
+                  Watchtower
+                </button>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  className={`opt-chip ${settings.originalSpellsOnly ? 'is-selected' : ''}`}
+                  onClick={() => toggleFlag('originalSpellsOnly')}
+                  title="Classic 12-book roster"
+                >
+                  Original Spells Only
+                </button>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  className={`opt-chip ${settings.dynamicSpellbooks ? 'is-selected' : ''}`}
+                  onClick={() => toggleFlag('dynamicSpellbooks')}
+                  title="One spell rotates each round"
+                >
+                  Dynamic Spellbooks
+                </button>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  className={`opt-chip ${settings.chooseBooks ? 'is-selected' : ''}`}
+                  onClick={() => toggleFlag('chooseBooks')}
+                  title="Pick books before the match"
+                >
+                  Choose Books
+                </button>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  className={`opt-chip ${settings.spectatorsEnabled ? 'is-selected' : ''}`}
+                  onClick={() => toggleFlag('spectatorsEnabled')}
+                  title="Allow spectators to watch"
+                >
+                  Spectators
+                </button>
+                <button type="button" className="opt-chip" onClick={() => setBanPickerOpen(true)}>
+                  Bans &amp; Auto-Include ({settings.bannedBookIds.length + settings.bannedSpellIds.length} /{' '}
+                  {settings.autoIncludeSpellIds.length})
+                </button>
+                <span className="opt-chip" style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                  Who can join
+                  <select
+                    disabled={readOnly}
+                    value={settings.whoCanJoin}
+                    onChange={(e) =>
+                      onUpdateSettings({ ...settings, whoCanJoin: e.target.value as MatchSettings['whoCanJoin'] })
+                    }
+                  >
+                    <option value="invite-only">Invite Only</option>
+                    <option value="clan">Clan</option>
+                    <option value="friends">Friends</option>
+                    <option value="similar-rating">Similar Rating</option>
+                    <option value="open">Open</option>
+                  </select>
+                </span>
               </div>
 
               {/* Row: Game Mode */}
@@ -613,6 +799,23 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
                   }
                 >
                   Sandbox Lab
+                </button>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  className={`opt-chip ${settings.gameMode === 'multi-controlled' ? 'is-selected' : ''}`}
+                  onClick={() => onUpdateSettings({ ...settings, gameMode: 'multi-controlled' })}
+                  title="You pilot every wizard — ideal for solo spellbook testing"
+                >
+                  Multi-Controlled
+                </button>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  className={`opt-chip ${settings.gameMode === 'tournament' ? 'is-selected' : ''}`}
+                  onClick={() => onUpdateSettings({ ...settings, gameMode: 'tournament' })}
+                >
+                  Tournament
                 </button>
               </div>
             </div>
@@ -717,6 +920,16 @@ export const MatchSetupScreen: React.FC<MatchSetupScreenProps> = ({
           </button>
         </form>
       </section>
+      {banPickerOpen && (
+        <BanPickerModal
+          settings={settings}
+          spellById={spellById}
+          bookById={bookById}
+          readOnly={readOnly}
+          onChange={onUpdateSettings}
+          onClose={() => setBanPickerOpen(false)}
+        />
+      )}
     </div>
   );
 };

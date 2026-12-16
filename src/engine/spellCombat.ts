@@ -13,6 +13,7 @@ export type SpellArchetype =
   | 'targeted-swap'
   | 'personal-shield'
   | 'personal-flash'
+  | 'personal-melee'
   | 'personal-buff'
   | 'personal-transform'
   | 'tower'
@@ -42,6 +43,13 @@ export interface SpellCombatConfig {
   raisesUndead: boolean;
   spawnsAura: boolean;
   spawnsNapalm: boolean;
+  freeAction: boolean;
+  isOffensive: boolean;
+  isMelee: boolean;
+  isFreshWater: boolean;
+  hpCost: number;
+  boltIntervalFrames: number;
+  arrowTurnRadius: number;
   special: string | null;
 }
 
@@ -58,7 +66,7 @@ const BOOK_ELEMENTS: Record<string, DamageElement> = {
   cogs: 'normal',
   seasons: 'nature',
   illusion: 'arcane',
-  blood: 'death',
+  blood: 'blood',
   wilds: 'nature',
   cosmos: 'arcane',
   sands: 'stone',
@@ -105,7 +113,7 @@ function parseNumericHealing(healText: string | null): number {
 
 export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
   const id = spell.id;
-  const element = BOOK_ELEMENTS[spell.bookId] ?? 'normal';
+  let element = BOOK_ELEMENTS[spell.bookId] ?? 'normal';
   const maxCharges = parseMaxCharges(spell.charges);
   const cooldownTurns = parseCooldownTurns(spell.cooldown);
   let damage = parseNumericDamage(spell.damage, spell.tier);
@@ -123,10 +131,25 @@ export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
   let windScale = 0.45;
   let clusterCount = 0;
   let pierceShield = spell.tags.includes('pierce_shield');
-  let isMud = id === 'mud-ball' || id === 'disruption' || id === 'pocket-sand';
-  let raisesUndead = id === 'raise-dead' || id === 'death-bomb' || id === 'curse-of-death';
-  let spawnsAura = id === 'aura-of-decay' || id === 'death-bomb' || id === 'arcane-mist';
-  let spawnsNapalm = id === 'napalm' || id === 'napalm-bomb';
+  const isMud = id === 'mud-ball' || id === 'disruption' || id === 'pocket-sand';
+  const raisesUndead = id === 'raise-dead' || id === 'death-bomb' || id === 'curse-of-death';
+  const spawnsAura = id === 'aura-of-decay' || id === 'death-bomb' || id === 'arcane-mist';
+  const spawnsNapalm = id === 'napalm' || id === 'napalm-bomb';
+  const isFreshWater = ['water-ball', 'deluge', 'english-summer', 'hydration'].includes(id);
+  let hpCost = 0;
+  const freeAction = [
+    'stepping-stone',
+    'little-devil',
+    'vine-bridge',
+    'blast-from-the-past',
+    'faerie-jump',
+    'abduction',
+    'blink',
+    'healing-spores',
+  ].includes(id);
+  const isMelee = id === 'blood-lust' || id === 'ferocious-strike';
+  let boltIntervalFrames = 3;
+  let arrowTurnRadius = id === 'arcane-arrow' ? 32 : 185;
   let special: string | null = null;
 
   // Determine archetype from SpellType + special spell IDs
@@ -136,8 +159,8 @@ export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
       break;
     case 'Bomb':
       archetype = 'projectile-bomb';
-      bounces = 3;
-      fuseFrames = 95;
+      bounces = 8;
+      fuseFrames = 300;
       blastRadius = 42;
       break;
     case 'Arrow':
@@ -149,8 +172,25 @@ export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
       break;
     case 'Bolt':
       archetype = 'projectile-bolt';
-      projectileCount = id === 'pebble-shot' || id === 'napalm' ? 6 : 3;
+      projectileCount =
+        id === 'pebble-shot' || id === 'thunder-shock' || id === 'frost-shards'
+          ? 10
+          : id === 'napalm'
+            ? 12
+            : id === 'blast-from-the-past'
+              ? 1
+              : id === 'enchanted-axes'
+                ? 2
+                : 6;
       blastRadius = 22;
+      if (
+        projectileCount > 1 &&
+        damage > 0 &&
+        !(spell.damage ?? '').includes('×') &&
+        !(spell.damage ?? '').toLowerCase().includes(' x ')
+      ) {
+        damage = Math.max(5, Math.round(damage / projectileCount));
+      }
       break;
     case 'Tower':
       archetype = 'tower';
@@ -162,9 +202,25 @@ export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
       archetype = 'arena';
       break;
     case 'Personal':
-      if (spell.roles.includes('defense') || spell.tags.includes('shield')) {
+      if (isMelee) {
+        archetype = 'personal-melee';
+        blastRadius = 52;
+        knockback = 8.5;
+        damage = Math.max(30, damage);
+      } else if (
+        spell.roles.includes('defense') ||
+        spell.tags.includes('shield') ||
+        id.endsWith('-shield') ||
+        id.endsWith('-ward') ||
+        id.endsWith('-barrier')
+      ) {
         archetype = 'personal-shield';
-        shieldAmount = id === 'protection-shield' ? 50 : id === 'invulnerability-shield' ? 0 : 40;
+        shieldAmount =
+          id === 'protection-shield' || id === 'radiant-ward'
+            ? 50
+            : id === 'invulnerability-shield'
+              ? 0
+              : 40;
       } else if (
         id === 'arcane-flash' ||
         id === 'fire-wave' ||
@@ -180,7 +236,8 @@ export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
         id === 'shining-power' ||
         id === 'flight' ||
         id === 'bear-form' ||
-        id === 'duplication'
+        id === 'duplication' ||
+        id === 'apparition'
       ) {
         archetype = 'personal-transform';
       } else {
@@ -231,8 +288,64 @@ export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
   }
 
   // Signature Overrides
-  if (id === 'sphere-of-healing' || id === 'life-dew') {
-    healing = id === 'sphere-of-healing' ? 30 : 25;
+  if (id === 'sphere-of-healing') {
+    element = 'light';
+    healing = 25;
+    damage = 50;
+  }
+  if (id === 'thanksgiving-dinner') {
+    element = 'light';
+    archetype = 'targeted-strike';
+    healing = 50;
+    damage = 100;
+  }
+  if (id === 'life-dew') {
+    healing = 25;
+  }
+  if (id === 'maelstrom' || id === 'oceans-fury') {
+    element = 'normal'; // Salt water
+  }
+  if (id === 'arcane-portal' || id === 'wormhole') {
+    archetype = 'targeted-hazard';
+    special = 'portal';
+  }
+  if (
+    id === 'arcane-glyph' ||
+    id === 'arcane-sigil' ||
+    id === 'sand-trap' ||
+    id === 'conductor-rod' ||
+    id === 'presents'
+  ) {
+    archetype = 'targeted-hazard';
+    special = 'trap';
+  }
+  if (id === 'vine-bridge') special = 'vine-bridge';
+  if (id === 'chain-lightning') special = 'chain-lightning';
+  if (id === 'vortex') {
+    archetype = 'targeted-hazard';
+    special = 'vortex';
+  }
+  if (id === 'sanctuary') {
+    archetype = 'targeted-hazard';
+    special = 'sanctuary';
+  }
+  if (id === 'duplication') special = 'duplication';
+  if (id === 'bear-form') special = 'bear-form';
+  if (id === 'shining-power') special = 'shining-power';
+  if (id === 'calling-bell') special = 'calling-bell';
+  if (id === 'time-dilation') special = 'time-dilation';
+  if (id === 'the-four-seasons') special = 'four-seasons';
+  if (id === 'resurrection') special = 'resurrection';
+  if (id === 'flesh-wound') {
+    element = 'blood';
+    damage = 25;
+  }
+  if (id === 'blood-pact') {
+    hpCost = 25;
+    special = 'blood-pact';
+  }
+  if (id === 'whisper-arrow' || id === 'whisper-bomb') {
+    special = 'whisper';
   }
   if (id === 'drain-bolt' || id === 'blood-bath' || id === 'soul-siphon') {
     special = 'lifesteal';
@@ -298,8 +411,34 @@ export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
     special = 'freeze';
   }
   if (spell.bookId === 'blood' && spell.roles.includes('offense') && id !== 'blood-bath') {
+    hpCost = 12;
     special = special ?? 'blood-cost';
   }
+
+  const isNonOffensiveUtility =
+    archetype === 'personal-shield' ||
+    archetype === 'personal-buff' ||
+    archetype === 'personal-transform' ||
+    archetype === 'targeted-teleport' ||
+    archetype === 'targeted-terrain' ||
+    archetype === 'tower' ||
+    archetype === 'minion' ||
+    (healing > 0 && damage === 0) ||
+    special === 'redo' ||
+    special === 'portal' ||
+    special === 'sanctuary' ||
+    id === 'sphere-of-healing' ||
+    id === 'thanksgiving-dinner' ||
+    id === 'healing-spores';
+
+  const isOffensive =
+    !isNonOffensiveUtility &&
+    (damage > 0 ||
+      spell.roles.includes('offense') ||
+      archetype === 'targeted-strike' ||
+      archetype === 'personal-flash' ||
+      archetype === 'personal-melee' ||
+      archetype === 'arena');
 
   return {
     spell,
@@ -324,6 +463,13 @@ export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
     raisesUndead,
     spawnsAura,
     spawnsNapalm,
+    freeAction,
+    isOffensive,
+    isMelee,
+    isFreshWater,
+    hpCost,
+    boltIntervalFrames,
+    arrowTurnRadius,
     special,
   };
 }

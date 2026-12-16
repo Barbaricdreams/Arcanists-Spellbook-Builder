@@ -25,6 +25,8 @@ export interface MapStyleMeta {
   name: string;
   accent: string;
   liquid: 'water' | 'lava' | 'acid' | 'void';
+  defaultArmageddon: ArmageddonType;
+  specialNote?: string;
   description: string;
 }
 
@@ -34,84 +36,148 @@ export const MAP_STYLE_CATALOG: MapStyleMeta[] = [
     name: 'Grassy Hills',
     accent: '#5ca338',
     liquid: 'water',
-    description: 'Classic rolling green cliffs over deep ocean water.',
+    defaultArmageddon: 'none',
+    description: 'Standard rolling green hills over deep sea water.',
   },
   {
-    id: 'arcane-crystals',
-    name: 'Arcane Crystals',
-    accent: '#a855f7',
-    liquid: 'void',
-    description: 'Twin obsidian crystal spires hovering above mana void.',
-  },
-  {
-    id: 'graveyard',
-    name: 'Graveyard',
-    accent: '#64748b',
-    liquid: 'acid',
-    description: 'Haunted crypt hills and stone arches over cursed mire.',
-  },
-  {
-    id: 'sky-castles',
-    name: 'Sky Castles',
-    accent: '#7dd3fc',
-    liquid: 'water',
-    description: 'Floating citadel islands high above the sea.',
-  },
-  {
-    id: 'volcano',
-    name: 'Volcano',
+    id: 'giants-mountains',
+    name: "Giants' Mountains",
     accent: '#ef4444',
     liquid: 'lava',
-    description: 'Steep basalt caldera peaks suspended over molten lava.',
-  },
-  {
-    id: 'mos-le-harmless',
-    name: "Mos Le'Harmless",
-    accent: '#14b8a6',
-    liquid: 'water',
-    description: 'Tropical pirate coves and sandy jungle ridges.',
-  },
-  {
-    id: 'snowy-peaks',
-    name: 'Snowy Peaks',
-    accent: '#bae6fd',
-    liquid: 'water',
-    description: 'Jagged alpine glaciers over freezing arctic surf.',
-  },
-  {
-    id: 'goblin-caves',
-    name: 'Goblin Caves',
-    accent: '#d97706',
-    liquid: 'acid',
-    description: 'Craggy cavern terraces and subterranean rock bridges.',
-  },
-  {
-    id: 'desert-sands',
-    name: 'Desert Sands',
-    accent: '#f59e0b',
-    liquid: 'water',
-    description: 'Sun-baked sandstone mesas and dune ridges.',
-  },
-  {
-    id: 'murky-swamp',
-    name: 'Murky Swamp',
-    accent: '#84cc16',
-    liquid: 'acid',
-    description: 'Low mossy bog islands surrounded by toxic mire.',
+    defaultArmageddon: 'volcano-eruption',
+    specialNote: 'Volcano scales with Familiar',
+    description: 'Steep jagged volcanic peaks with Volcano erupting from below.',
   },
   {
     id: 'elven-isles',
     name: 'Elven Isles',
     accent: '#22c55e',
     liquid: 'water',
-    description: 'Lush tiered emerald archipelagos.',
+    defaultArmageddon: 'comet-shower',
+    description: 'Layered floating leafy islands linked by narrow timber bridges.',
   },
   {
-    id: 'cosmos-void',
-    name: 'Cosmos Void',
+    id: 'goblin-caves',
+    name: 'Goblin Caves',
+    accent: '#d97706',
+    liquid: 'acid',
+    defaultArmageddon: 'fissure-quake',
+    specialNote: 'Cave roof blocks sky strikes',
+    description: 'Enclosed subterranean rock roof & cavern pillars over green mire.',
+  },
+  {
+    id: 'murky-swamp',
+    name: 'Murky Swamp',
+    accent: '#84cc16',
+    liquid: 'acid',
+    defaultArmageddon: 'storm',
+    description: 'Boggy hollows, twisted roots, and storm-charged swamp basins.',
+  },
+  {
+    id: 'graveyard',
+    name: 'Graveyard',
+    accent: '#64748b',
+    liquid: 'acid',
+    defaultArmageddon: 'rain-of-chaos',
+    description: 'Rolling tombstones, crypt mounds, and eerie cursed mist.',
+  },
+  {
+    id: 'sky-castles',
+    name: 'Sky Castles',
+    accent: '#7dd3fc',
+    liquid: 'water',
+    defaultArmageddon: 'sky-ray',
+    description: 'Cloud platforms & marble sky ruins struck by vertical Sky Rays.',
+  },
+  {
+    id: 'mos-le-harmless',
+    name: "Mos Le'Harmless",
+    accent: '#14b8a6',
+    liquid: 'water',
+    defaultArmageddon: 'summon-monkeys',
+    description: 'Tropical pirate archipelago with controllable Monkey reinforcements.',
+  },
+  {
+    id: 'arcane-crystals',
+    name: 'Arcane Crystals',
+    accent: '#a855f7',
+    liquid: 'void',
+    defaultArmageddon: 'arcane-arrows',
+    specialNote: '2× Wide, 0.5× Tall · Arrows rise from void',
+    description: '2× Width flat crystalline ridges with Arcane Arrows rising from below.',
+  },
+  {
+    id: 'snowy-hills',
+    name: 'Snowy Hills',
+    accent: '#bae6fd',
+    liquid: 'water',
+    defaultArmageddon: 'presents',
+    description: 'Winter frost variant of Grassy Hills with falling Gift Crates.',
+  },
+  {
+    id: 'ocean-floor',
+    name: 'Ocean Floor',
+    accent: '#06b6d4',
+    liquid: 'water',
+    defaultArmageddon: 'rain-of-clams',
+    description: 'Coral spires, deep trenches, and high-knockback Clams & Brine.',
+  },
+  {
+    id: 'dark-fortress',
+    name: 'Dark Fortress',
+    accent: '#f97316',
+    liquid: 'lava',
+    defaultArmageddon: 'rain-of-fire',
+    specialNote: 'Tallest/Narrowest · Auto Turn-0 FTT',
+    description: 'Tallest & narrowest vertical gothic citadel; forces Turn-0 FTT Gate.',
+  },
+  {
+    id: 'wasteland',
+    name: 'Wasteland',
+    accent: '#84cc16',
+    liquid: 'acid',
+    defaultArmageddon: 'acid-storm',
+    description: 'Scorched industrial ruins & acid pools dissolved by Acid Rain.',
+  },
+  {
+    id: 'space-nexus',
+    name: 'Space Nexus',
     accent: '#6366f1',
     liquid: 'void',
-    description: 'Shattered astral asteroids floating in cosmic space.',
+    defaultArmageddon: 'arcane-meteor',
+    description: 'Sci-fi orbital deck plates & glowing energy conduits.',
+  },
+  {
+    id: 'kharazi-jungle',
+    name: 'Kharazi Jungle',
+    accent: '#16a34a',
+    liquid: 'water',
+    defaultArmageddon: 'summon-wolf',
+    description: 'Dense multi-tier canopy platforms & vines prowled by Wolves.',
+  },
+  {
+    id: 'alien-world',
+    name: 'Alien World',
+    accent: '#e879f9',
+    liquid: 'void',
+    defaultArmageddon: 'shooting-stars',
+    description: 'Surreal bioluminescent floating pods beneath angled star barrages.',
+  },
+  {
+    id: 'ghostly-halls',
+    name: 'Ghostly Halls',
+    accent: '#94a3b8',
+    liquid: 'void',
+    defaultArmageddon: 'duplication',
+    description: 'Haunted gothic arches & phantom Duplication halls.',
+  },
+  {
+    id: 'desert-sands',
+    name: 'Desert Sands (Bonus)',
+    accent: '#f59e0b',
+    liquid: 'water',
+    defaultArmageddon: 'rising-water',
+    description: 'Sun-baked sandstone mesas and desert dune ridges.',
   },
 ];
 
@@ -133,43 +199,115 @@ export const ARMAGEDDON_CATALOG: ArmageddonMeta[] = [
     id: 'rising-water',
     name: 'Rising Water',
     accent: '#38bdf8',
-    description: 'Liquid level rises every turn starting at Turn 10.',
+    description: 'Liquid level rises every turn starting at Armageddon Turn.',
+  },
+  {
+    id: 'volcano-eruption',
+    name: 'Volcano',
+    accent: '#ef4444',
+    description: 'Converging molten blasts whose power scales with active Familiar.',
+  },
+  {
+    id: 'comet-shower',
+    name: 'Comet',
+    accent: '#818cf8',
+    description: 'Converging arcane comets carve deep craters inward.',
+  },
+  {
+    id: 'fissure-quake',
+    name: 'Fissure',
+    accent: '#d97706',
+    description: 'Tectonic rifts slice vertically inward from the edges.',
+  },
+  {
+    id: 'storm',
+    name: 'Storm',
+    accent: '#38bdf8',
+    description: 'Converging high-voltage lightning bolts strike from above.',
+  },
+  {
+    id: 'rain-of-chaos',
+    name: 'Rain of Chaos',
+    accent: '#a855f7',
+    description: 'Chaotic violet bolt clusters converge toward the center.',
+  },
+  {
+    id: 'sky-ray',
+    name: 'Sky Ray',
+    accent: '#fde047',
+    description: 'Shield-piercing vertical Light beams descend inward.',
+  },
+  {
+    id: 'summon-monkeys',
+    name: 'Summon Monkeys',
+    accent: '#14b8a6',
+    description: 'Spawns controllable Monkeys (low jump, thorn ball toss).',
+  },
+  {
+    id: 'arcane-arrows',
+    name: 'Arcane Arrows',
+    accent: '#c084fc',
+    description: 'Swarms rise from below waterline (harmless to active caster).',
+  },
+  {
+    id: 'presents',
+    name: 'Presents!',
+    accent: '#f43f5e',
+    description: 'Drops Gift Crates that heal or surprise-blast units nearby.',
+  },
+  {
+    id: 'rain-of-clams',
+    name: 'Rain of Clams & Brine',
+    accent: '#06b6d4',
+    description: 'Heavy Brine splashes & Clam shells deal high knockback.',
+  },
+  {
+    id: 'rain-of-fire',
+    name: 'Rain of Fire',
+    accent: '#f97316',
+    description: 'Fiery converging fireballs rain across the citadel.',
+  },
+  {
+    id: 'acid-storm',
+    name: 'Acid Rain',
+    accent: '#84cc16',
+    description: 'Corrosive green rain dissolves upper terrain crust.',
+  },
+  {
+    id: 'arcane-meteor',
+    name: 'Arcane Meteor',
+    accent: '#6366f1',
+    description: 'Heavy high-knockback Arcane meteors crash inward.',
+  },
+  {
+    id: 'summon-wolf',
+    name: 'Summon Wolf',
+    accent: '#22c55e',
+    description: 'Spawns hostile prowling Wolves onto the battlefield.',
+  },
+  {
+    id: 'shooting-stars',
+    name: 'Shooting Stars',
+    accent: '#e879f9',
+    description: 'Angled cosmic star barrages sweep across the arena.',
+  },
+  {
+    id: 'duplication',
+    name: 'Duplication',
+    accent: '#94a3b8',
+    description: 'Spawns fragile phantom minion clones onto the map.',
   },
   {
     id: 'meteor-rain',
     name: 'Meteor Rain',
     accent: '#f97316',
-    description: 'Fiery meteors rain from the sky each turn.',
-  },
-  {
-    id: 'volcano-eruption',
-    name: 'Volcano Eruption',
-    accent: '#ef4444',
-    description: 'Molten bombs erupt upward from the center.',
-  },
-  {
-    id: 'acid-storm',
-    name: 'Acid Storm',
-    accent: '#84cc16',
-    description: 'Corrosive droplets carve terrain and burn wizards.',
+    description: 'Fiery meteors converge inward each turn.',
   },
   {
     id: 'blizzard',
     name: 'Blizzard',
     accent: '#bae6fd',
     description: 'Freezing shards chill exposed targets across the map.',
-  },
-  {
-    id: 'comet-shower',
-    name: 'Comet Shower',
-    accent: '#818cf8',
-    description: 'Arcane comets carve deep craters at random positions.',
-  },
-  {
-    id: 'fissure-quake',
-    name: 'Fissure Quake',
-    accent: '#d97706',
-    description: 'Tectonic rifts slice vertically through the terrain.',
   },
 ];
 
@@ -178,6 +316,8 @@ export const DEFAULT_MATCH_SETTINGS: MatchSettings = {
   startingHealth: 250,
   turnSeconds: 45,
   countdownSeconds: 0,
+  turnDelaySeconds: 0,
+  windEnabled: true,
   mapWidthPct: 100,
   mapHeightPct: 100,
   seed: 421907,
@@ -192,8 +332,28 @@ export const DEFAULT_MATCH_SETTINGS: MatchSettings = {
   noMovement: false,
   noFamiliar: false,
   randomSpellbooks: false,
-  elementals5: false,
+  elementalsLevel: 0,
+  mirror: false,
+  arcaneMonster: false,
+  ntps: false,
+  watchtower: false,
+  originalSpellsOnly: false,
+  dynamicSpellbooks: false,
+  chooseBooks: false,
+  bannedBookIds: [],
+  bannedSpellIds: [],
+  autoIncludeSpellIds: [],
+  whoCanJoin: 'invite-only',
+  spectatorsEnabled: true,
 };
+
+/** Upgrades legacy saved settings (e.g. boolean `elementals5`) to the current schema. */
+export function migrateMatchSettings(raw: Partial<MatchSettings> & { elementals5?: boolean }): MatchSettings {
+  const { elementals5, ...rest } = raw;
+  const merged: MatchSettings = { ...DEFAULT_MATCH_SETTINGS, ...rest };
+  if (elementals5 && !rest.elementalsLevel) merged.elementalsLevel = 5;
+  return merged;
+}
 
 export interface QuickMatchTemplate {
   id: string;
@@ -232,8 +392,8 @@ export const QUICK_TEMPLATES: QuickMatchTemplate[] = [
       maxPlayers: 4,
       startingHealth: 250,
       turnSeconds: 30,
-      mapStyle: 'volcano',
-      armageddon: 'meteor-rain',
+      mapStyle: 'giants-mountains',
+      armageddon: 'volcano-eruption',
       gameMode: 'ffa',
       sandbox: false,
     },
@@ -292,6 +452,65 @@ export const QUICK_TEMPLATES: QuickMatchTemplate[] = [
     aiCount: 1,
     aiDifficulty: 'easy',
   },
+  {
+    id: 'preset-7g',
+    title: '7g Quick Preset',
+    subtitle: '2P · 250 HP · 30s turns · Zero Shield · Elementals Lv3',
+    badge: 'Community',
+    settings: {
+      maxPlayers: 2,
+      startingHealth: 250,
+      turnSeconds: 30,
+      mapStyle: 'grassy-hills',
+      armageddon: 'rising-water',
+      armageddonTurn: 7,
+      gameMode: 'ffa',
+      zeroShield: true,
+      elementalsLevel: 3,
+      sandbox: false,
+    },
+    aiCount: 1,
+    aiDifficulty: 'normal',
+  },
+  {
+    id: 'preset-10g',
+    title: '10g Quick Preset',
+    subtitle: '2P · 300 HP · 45s turns · Armageddon T10 · Elementals Lv3',
+    badge: 'Community',
+    settings: {
+      maxPlayers: 2,
+      startingHealth: 300,
+      turnSeconds: 45,
+      mapStyle: 'elven-isles',
+      armageddon: 'rising-water',
+      armageddonTurn: 10,
+      gameMode: 'ffa',
+      elementalsLevel: 3,
+      sandbox: false,
+    },
+    aiCount: 1,
+    aiDifficulty: 'archmage',
+  },
+  {
+    id: 'preset-sino',
+    title: 'Sino (Casino)',
+    subtitle: '4P · Random teams, spells & map · Turn 1 Volcano',
+    badge: 'Chaos',
+    settings: {
+      maxPlayers: 4,
+      startingHealth: 250,
+      turnSeconds: 30,
+      mapStyle: 'volcano',
+      armageddon: 'volcano-eruption',
+      armageddonTurn: 1,
+      gameMode: 'teams',
+      randomSpellbooks: true,
+      shufflePlayers: true,
+      sandbox: false,
+    },
+    aiCount: 3,
+    aiDifficulty: 'normal',
+  },
 ];
 
 export function loadPlayerName(): string {
@@ -318,7 +537,11 @@ export function loadMatchSchemes(): MatchScheme[] {
     const raw = window.localStorage.getItem(SCHEMES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((s) => ({
+      ...s,
+      settings: migrateMatchSettings(s?.settings ?? {}),
+    }));
   } catch {
     return [];
   }

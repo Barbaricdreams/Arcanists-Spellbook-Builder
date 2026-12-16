@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Play, Sparkles, Swords } from 'lucide-react';
+import { AlertTriangle, Play, Settings, Shirt, Sparkles, Swords } from 'lucide-react';
 import rawSpellsData from './data/spellsData.json';
 import type { SavedBuild, Spell, Spellbook, SpellsDatabase } from './types/spells';
 import type {
@@ -9,6 +9,7 @@ import type {
   MatchScheme,
   MatchSettings,
   TurnActionPacket,
+  WizardOutfit,
 } from './types/match';
 import {
   REQUIRED_SPELL_ID,
@@ -34,6 +35,7 @@ import {
   QUICK_TEMPLATES,
   buildDefaultSlot,
   createRoomInviteUrl,
+  MAP_STYLE_CATALOG,
   deleteMatchScheme,
   generateRoomCode,
   loadMatchSchemes,
@@ -53,7 +55,32 @@ import { PrereqWarningModal } from './components/PrereqWarningModal';
 import { LobbyScreen } from './components/LobbyScreen';
 import { MatchSetupScreen } from './components/MatchSetupScreen';
 import { MatchArena } from './components/MatchArena';
+import { CharacterCreationScreen } from './components/CharacterCreationScreen';
+import { SettingsModal } from './components/SettingsModal';
+import { ChooseBooksModal } from './components/ChooseBooksModal';
+import { ReplayViewer } from './components/ReplayViewer';
 import { GameSceneryBackdrop, TitleCloudsSvg } from './components/Icons';
+import { loadSavedOutfit, saveOutfit } from './utils/outfitRenderer';
+import { loadUserSettings, saveUserSettings, type UserSettings } from './utils/settingsStorage';
+import { soundEngine } from './audio/soundEngine';
+import {
+  loadProgression,
+  type ProgressionState,
+} from './utils/progression';
+import {
+  deleteReplayFromLibraryAsync,
+  loadReplayLibrary,
+  loadReplayLibraryAsync,
+  saveReplayToLibraryAsync,
+  type ReplayFile,
+  type ReplayLibraryItem,
+} from './engine/replay';
+import {
+  createTournamentBracket,
+  getActiveTournamentMatch,
+  recordTournamentWinner,
+  type TournamentBracket,
+} from './utils/tournament';
 
 const spellsDb = rawSpellsData as SpellsDatabase;
 
@@ -72,7 +99,23 @@ export function App() {
   const [screen, setScreen] = useState<AppScreen>(() =>
     loadRoomCodeFromUrl() ? 'match-setup' : 'spell-selection'
   );
+  const [charReturnScreen, setCharReturnScreen] = useState<'spell-selection' | 'lobby'>('lobby');
   const [playerName, setPlayerName] = useState<string>(() => loadPlayerName());
+  const [wizardOutfit, setWizardOutfit] = useState<WizardOutfit>(() => loadSavedOutfit());
+  const [userSettings, setUserSettings] = useState<UserSettings>(() => {
+    const s = loadUserSettings();
+    soundEngine.applySettings(s);
+    return s;
+  });
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [progression, setProgression] = useState<ProgressionState>(() => loadProgression());
+  const [replayLibrary, setReplayLibrary] = useState<ReplayLibraryItem[]>(() => loadReplayLibrary());
+  const [activeReplay, setActiveReplay] = useState<ReplayFile | null>(null);
+  const [chooseBooksOpen, setChooseBooksOpen] = useState(false);
+  const [tournamentBracket, setTournamentBracket] = useState<TournamentBracket | null>(null);
+  const [tournamentSettings, setTournamentSettings] = useState<MatchSettings | null>(null);
+  const [activeMatchSlots, setActiveMatchSlots] = useState<LobbyPlayerSlot[] | null>(null);
+  const [activeMatchSettings, setActiveMatchSettings] = useState<MatchSettings | null>(null);
 
   const [activeBookId, setActiveBookId] = useState<string>(spellsDb.books[0]?.id ?? 'arcane');
   const [loadoutIds, setLoadoutIds] = useState<string[]>(() => {
@@ -136,7 +179,7 @@ export function App() {
   latestSettingsRef.current = matchSettings;
   latestSlotsRef.current = lobbySlots;
 
-  // Keep Slot 0 synchronized with playerName and active 16-spell loadoutIds
+  // Keep Slot 0 synchronized with playerName, wizardOutfit, and active 16-spell loadoutIds
   useEffect(() => {
     setLobbySlots((prev) => {
       if (prev.length === 0) return prev;
@@ -145,14 +188,22 @@ export function App() {
       const sameIds =
         first.spellIds.length === loadoutIds.length &&
         first.spellIds.every((id, i) => id === loadoutIds[i]);
-      if (first.name === nextName && sameIds) return prev;
-      return [{ ...first, name: nextName, spellIds: [...loadoutIds] }, ...prev.slice(1)];
+      const sameOutfit = JSON.stringify(first.outfit ?? null) === JSON.stringify(wizardOutfit);
+      if (first.name === nextName && sameIds && sameOutfit) return prev;
+      return [
+        { ...first, name: nextName, spellIds: [...loadoutIds], outfit: wizardOutfit },
+        ...prev.slice(1),
+      ];
     });
-  }, [loadoutIds, playerName]);
+  }, [loadoutIds, playerName, wizardOutfit]);
 
   useEffect(() => {
     saveDraftLoadout(loadoutIds);
   }, [loadoutIds]);
+
+  useEffect(() => {
+    void loadReplayLibraryAsync().then((items) => setReplayLibrary(items));
+  }, []);
 
   const appendChat = useCallback((msg: ChatMessage) => {
     setChatMessages((prev) => [...prev.slice(-49), msg]);
@@ -183,7 +234,7 @@ export function App() {
       onTurnAction: (packet) => {
         setIncomingPackets((prev) => [...prev, packet]);
       },
-      onPeerJoinRequest: (peerId, name, peerSpellIds) => {
+      onPeerJoinRequest: (peerId, name, peerSpellIds, outfit) => {
         const cleanSpells = normalizeLoadout(
           peerSpellIds,
           spellById,
@@ -202,6 +253,7 @@ export function App() {
                     controller: 'human',
                     peerId,
                     spellIds: cleanSpells,
+                    outfit: outfit ?? s.outfit,
                     ready: false,
                   }
                 : s
@@ -213,6 +265,7 @@ export function App() {
               {
                 ...buildDefaultSlot(newIdx, 'human', cleanSpells, '', name || `Guest ${newIdx + 1}`),
                 peerId,
+                outfit,
                 ready: false,
               },
             ];
@@ -241,6 +294,7 @@ export function App() {
                   ...s,
                   ready: data.ready,
                   name: data.name ?? s.name,
+                  outfit: data.outfit ?? s.outfit,
                   spellIds: data.spellIds
                     ? normalizeLoadout(
                         data.spellIds,
@@ -274,7 +328,7 @@ export function App() {
     if (initialRoom) {
       setIsOnlineClient(true);
       setIsOnlineHost(false);
-      mgr.joinRoom(initialRoom, loadPlayerName(), loadoutIds);
+      mgr.joinRoom(initialRoom, loadPlayerName(), loadoutIds, loadSavedOutfit());
     }
 
     return () => {
@@ -528,6 +582,10 @@ export function App() {
       ...tpl.settings,
       seed: Math.floor(100000 + Math.random() * 899999),
     };
+    if (tpl.id === 'preset-sino') {
+      const maps = MAP_STYLE_CATALOG.map((m) => m.id);
+      nextSettings.mapStyle = maps[Math.floor(Math.random() * maps.length)];
+    }
     const nextSlots: LobbyPlayerSlot[] = [
       buildDefaultSlot(0, 'human', loadoutIds, '', playerName),
     ];
@@ -543,6 +601,12 @@ export function App() {
           tpl.aiDifficulty
         )
       );
+    }
+    if (tpl.id === 'preset-sino' && nextSlots.length === 4) {
+      const teams = [1, 1, 2, 2].sort(() => Math.random() - 0.5);
+      nextSlots.forEach((s, idx) => {
+        s.team = teams[idx];
+      });
     }
     setMatchSettings(nextSettings);
     setLobbySlots(nextSlots);
@@ -576,7 +640,7 @@ export function App() {
     setIsOnlineClient(true);
     setIsOnlineHost(false);
     setScreen('match-setup');
-    p2pRef.current?.joinRoom(code, playerName, loadoutIds);
+    p2pRef.current?.joinRoom(code, playerName, loadoutIds, wizardOutfit);
   };
 
   const handleSendChat = (text: string) => {
@@ -606,15 +670,91 @@ export function App() {
     }
   };
 
-  const handleStartMatch = () => {
+  const launchWithSlots = (effectiveSlots: LobbyPlayerSlot[]) => {
+    if (matchSettings.gameMode === 'tournament' && !isOnlineHost && !isOnlineClient) {
+      const bracket = createTournamentBracket(effectiveSlots);
+      const firstMatch = getActiveTournamentMatch(bracket);
+      if (firstMatch) {
+        const duelSettings: MatchSettings = {
+          ...matchSettings,
+          maxPlayers: 2,
+          gameMode: 'ffa',
+        };
+        setTournamentBracket(bracket);
+        setTournamentSettings(duelSettings);
+        setActiveMatchSettings(duelSettings);
+        setActiveMatchSlots([firstMatch.slotA, firstMatch.slotB]);
+        setScreen('match');
+        return;
+      }
+    }
+    setTournamentBracket(null);
+    setTournamentSettings(null);
+    setActiveMatchSettings(null);
+    setActiveMatchSlots(effectiveSlots);
     if (isOnlineHost) {
       p2pRef.current?.broadcast({
         type: 'START_MATCH',
         settings: matchSettings,
-        slots: lobbySlots,
+        slots: effectiveSlots,
       });
     }
     setScreen('match');
+  };
+
+  const handleStartMatch = () => {
+    if (matchSettings.chooseBooks && !isOnlineClient) {
+      setChooseBooksOpen(true);
+      return;
+    }
+    launchWithSlots(lobbySlots);
+  };
+
+  const handleTournamentMatchComplete = (winnerSlotId: string) => {
+    if (!tournamentBracket) return;
+    const nextBracket = recordTournamentWinner(tournamentBracket, winnerSlotId);
+    if (nextBracket.champion) {
+      setTournamentBracket(null);
+      setTournamentSettings(null);
+      setActiveMatchSettings(null);
+      setActiveMatchSlots(null);
+      showToast(`Tournament Champion: ${nextBracket.champion.name}!`);
+      setScreen('match-setup');
+      return;
+    }
+    const nextMatch = getActiveTournamentMatch(nextBracket);
+    if (!nextMatch) {
+      setTournamentBracket(null);
+      setScreen('match-setup');
+      return;
+    }
+    const nextDuelSettings: MatchSettings = {
+      ...(tournamentSettings ?? matchSettings),
+      seed: Math.floor(100000 + Math.random() * 899999),
+      maxPlayers: 2,
+      gameMode: 'ffa',
+    };
+    setTournamentBracket(nextBracket);
+    setTournamentSettings(nextDuelSettings);
+    setActiveMatchSettings(nextDuelSettings);
+    setActiveMatchSlots([nextMatch.slotA, nextMatch.slotB]);
+  };
+
+  const handleWatchReplay = (file: ReplayFile) => {
+    setActiveReplay(file);
+    setScreen('replay');
+  };
+
+  const handleImportReplay = (file: ReplayFile) => {
+    void saveReplayToLibraryAsync(file).then((items) => setReplayLibrary(items));
+    setActiveReplay(file);
+    setScreen('replay');
+    showToast(`Imported replay "${file.title}"`);
+  };
+
+  const handleDeleteReplay = (id: string) => {
+    void deleteReplayFromLibraryAsync(id).then((items) => setReplayLibrary(items));
+    showToast('Deleted replay.');
   };
 
   const handleCopyInviteLink = async () => {
@@ -630,14 +770,25 @@ export function App() {
 
   return (
     <>
-      {screen !== 'match' && <GameSceneryBackdrop />}
+      {screen !== 'match' && screen !== 'replay' && <GameSceneryBackdrop />}
+
+      {screen === 'replay' && activeReplay && (
+        <ReplayViewer
+          file={activeReplay}
+          spellById={spellById}
+          bookById={bookById}
+          onBack={() => setScreen('lobby')}
+          onImportReplay={handleImportReplay}
+        />
+      )}
 
       {screen === 'match' && (
         <MatchArena
-          settings={matchSettings}
-          slots={lobbySlots}
+          settings={activeMatchSettings ?? matchSettings}
+          slots={activeMatchSlots ?? lobbySlots}
           spellById={spellById}
           bookById={bookById}
+          userSettings={userSettings}
           isOnlineMatch={isOnlineHost || isOnlineClient}
           isOnlineHost={isOnlineHost}
           myPeerId={myPeerId}
@@ -646,8 +797,40 @@ export function App() {
           onBroadcastPacket={(packet) =>
             p2pRef.current?.broadcast({ type: 'TURN_ACTION', packet })
           }
-          onExitToSetup={() => setScreen('match-setup')}
-          onEditSpellbook={() => setScreen('spell-selection')}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onExitToSetup={() => {
+            setTournamentBracket(null);
+            setActiveMatchSettings(null);
+            setActiveMatchSlots(null);
+            setScreen('match-setup');
+          }}
+          onEditSpellbook={() => {
+            setTournamentBracket(null);
+            setActiveMatchSettings(null);
+            setActiveMatchSlots(null);
+            setScreen('spell-selection');
+          }}
+          tournamentBracket={tournamentBracket}
+          tournamentRoundName={
+            tournamentBracket ? getActiveTournamentMatch(tournamentBracket)?.roundName ?? null : null
+          }
+          onTournamentMatchComplete={handleTournamentMatchComplete}
+          onWatchReplay={handleWatchReplay}
+          onReplaySaved={(items) => setReplayLibrary(items)}
+          onProgressionUpdated={(res) => setProgression(res.state)}
+        />
+      )}
+
+      {screen === 'character-creation' && (
+        <CharacterCreationScreen
+          outfit={wizardOutfit}
+          playerName={playerName}
+          onSaveOutfit={(next) => {
+            const saved = saveOutfit(next);
+            setWizardOutfit(saved);
+            showToast('Saved Arcanist Outfit!');
+          }}
+          onReturn={() => setScreen(charReturnScreen)}
         />
       )}
 
@@ -655,16 +838,28 @@ export function App() {
         <LobbyScreen
           playerName={playerName}
           onChangePlayerName={(n) => setPlayerName(savePlayerName(n))}
+          wizardOutfit={wizardOutfit}
           loadoutIds={loadoutIds}
           spellById={spellById}
           bookById={bookById}
           unlockedFamiliarBook={unlockedFamiliarBook}
           chatMessages={chatMessages}
+          progression={progression}
+          replayLibrary={replayLibrary}
           onSendChat={handleSendChat}
           onEditSpellbook={() => setScreen('spell-selection')}
+          onOpenCharacterCreation={() => {
+            setCharReturnScreen('lobby');
+            setScreen('character-creation');
+          }}
+          onOpenSettings={() => setSettingsOpen(true)}
           onLaunchTemplate={handleLaunchTemplate}
           onHostOnlineRoom={handleHostOnlineRoom}
           onJoinOnlineRoom={handleJoinOnlineRoom}
+          onWatchReplay={handleWatchReplay}
+          onImportReplay={handleImportReplay}
+          onDeleteReplay={handleDeleteReplay}
+          onWarnToast={(msg) => showToast(msg, true)}
         />
       )}
 
@@ -707,6 +902,7 @@ export function App() {
             setScreen('lobby');
           }}
           onEditSpellbook={() => setScreen('spell-selection')}
+          onOpenSettings={() => setSettingsOpen(true)}
           onStartMatch={handleStartMatch}
           onToggleClientReady={() => {
             const next = lobbySlots.map((s) =>
@@ -719,6 +915,7 @@ export function App() {
               ready: true,
               spellIds: loadoutIds,
               name: playerName,
+              outfit: wizardOutfit,
             });
           }}
         />
@@ -754,6 +951,29 @@ export function App() {
                 >
                   <Play size={14} />
                   PLAY
+                </button>
+              </div>
+              <div className="corner-action-row">
+                <button
+                  type="button"
+                  className="game-btn game-btn-sm"
+                  onClick={() => {
+                    setCharReturnScreen('spell-selection');
+                    setScreen('character-creation');
+                  }}
+                  title="Customize Wizard Outfit"
+                >
+                  <Shirt size={13} />
+                  OUTFIT
+                </button>
+                <button
+                  type="button"
+                  className="game-btn game-btn-sm"
+                  onClick={() => setSettingsOpen(true)}
+                  title="Audio & Keybind Settings"
+                >
+                  <Settings size={13} />
+                  SETTINGS
                 </button>
               </div>
             </div>
@@ -899,6 +1119,32 @@ export function App() {
             onConfirmCascadeRemove={handleConfirmCascadeRemove}
           />
         </div>
+      )}
+
+      <SettingsModal
+        isOpen={settingsOpen}
+        settings={userSettings}
+        onUpdate={(next) => {
+          const saved = saveUserSettings(next);
+          soundEngine.applySettings(saved);
+          setUserSettings(saved);
+        }}
+        onClose={() => setSettingsOpen(false)}
+      />
+
+      {chooseBooksOpen && (
+        <ChooseBooksModal
+          slots={lobbySlots}
+          settings={matchSettings}
+          spellById={spellById}
+          bookById={bookById}
+          onCancel={() => setChooseBooksOpen(false)}
+          onConfirm={(updatedSlots) => {
+            setLobbySlots(updatedSlots);
+            setChooseBooksOpen(false);
+            launchWithSlots(updatedSlots);
+          }}
+        />
       )}
 
       {toast && (

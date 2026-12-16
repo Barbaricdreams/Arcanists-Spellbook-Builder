@@ -4,15 +4,23 @@ import type {
   LobbyPlayerSlot,
   MatchSettings,
   TurnActionPacket,
+  WizardOutfit,
 } from '../types/match';
 
 export type RoomNetMessage =
-  | { type: 'JOIN_HELLO'; name: string; spellIds: string[] }
+  | { type: 'JOIN_HELLO'; name: string; spellIds: string[]; outfit?: WizardOutfit }
   | { type: 'ROOM_STATE'; settings: MatchSettings; slots: LobbyPlayerSlot[] }
   | { type: 'CHAT'; message: ChatMessage }
   | { type: 'START_MATCH'; settings: MatchSettings; slots: LobbyPlayerSlot[] }
   | { type: 'TURN_ACTION'; packet: TurnActionPacket }
-  | { type: 'PLAYER_READY'; slotId: string; ready: boolean; spellIds?: string[]; name?: string };
+  | {
+      type: 'PLAYER_READY';
+      slotId: string;
+      ready: boolean;
+      spellIds?: string[];
+      name?: string;
+      outfit?: WizardOutfit;
+    };
 
 export interface RoomEventHandlers {
   onStatusChange: (status: 'disconnected' | 'connecting' | 'hosting' | 'connected' | 'error', detail?: string) => void;
@@ -20,8 +28,16 @@ export interface RoomEventHandlers {
   onChat: (msg: ChatMessage) => void;
   onStartMatch: (settings: MatchSettings, slots: LobbyPlayerSlot[]) => void;
   onTurnAction: (packet: TurnActionPacket) => void;
-  onPeerJoinRequest: (peerId: string, name: string, spellIds: string[]) => void;
-  onPeerPlayerUpdate: (peerId: string, data: { ready: boolean; spellIds?: string[]; name?: string }) => void;
+  onPeerJoinRequest: (
+    peerId: string,
+    name: string,
+    spellIds: string[],
+    outfit?: WizardOutfit
+  ) => void;
+  onPeerPlayerUpdate: (
+    peerId: string,
+    data: { ready: boolean; spellIds?: string[]; name?: string; outfit?: WizardOutfit }
+  ) => void;
   onPeerDisconnected: (peerId: string) => void;
 }
 
@@ -74,7 +90,12 @@ export class P2PRoomManager {
     });
   }
 
-  joinRoom(roomCode: string, myName: string, mySpellIds: string[]): void {
+  joinRoom(
+    roomCode: string,
+    myName: string,
+    mySpellIds: string[],
+    outfit?: WizardOutfit
+  ): void {
     this.destroy();
     this.isHost = false;
     this.roomCode = roomCode.toUpperCase();
@@ -91,7 +112,12 @@ export class P2PRoomManager {
 
       conn.on('open', () => {
         this.handlers.onStatusChange('connected', `Connected to ${this.roomCode}`);
-        conn.send({ type: 'JOIN_HELLO', name: myName, spellIds: mySpellIds } satisfies RoomNetMessage);
+        conn.send({
+          type: 'JOIN_HELLO',
+          name: myName,
+          spellIds: mySpellIds,
+          outfit,
+        } satisfies RoomNetMessage);
       });
 
       conn.on('data', (raw) => {
@@ -115,7 +141,7 @@ export class P2PRoomManager {
 
   private handleHostIncoming(peerId: string, msg: RoomNetMessage): void {
     if (msg.type === 'JOIN_HELLO') {
-      this.handlers.onPeerJoinRequest(peerId, msg.name, msg.spellIds);
+      this.handlers.onPeerJoinRequest(peerId, msg.name, msg.spellIds, msg.outfit);
     } else if (msg.type === 'CHAT') {
       this.handlers.onChat(msg.message);
       this.broadcast(msg, peerId);
@@ -124,6 +150,7 @@ export class P2PRoomManager {
         ready: msg.ready,
         spellIds: msg.spellIds,
         name: msg.name,
+        outfit: msg.outfit,
       });
     } else if (msg.type === 'TURN_ACTION') {
       this.handlers.onTurnAction(msg.packet);

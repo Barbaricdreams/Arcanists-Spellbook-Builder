@@ -1,52 +1,137 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Bot,
+  Award,
   BookOpen,
+  Bot,
+  CheckCircle2,
+  Download,
+  Film,
   Gamepad2,
   Globe,
   Play,
   Send,
+  Settings,
+  Shirt,
   Swords,
+  Trash2,
+  Upload,
   Users,
 } from 'lucide-react';
 import type { Spell, Spellbook } from '../types/spells';
-import type { ChatMessage } from '../types/match';
+import type { ChatMessage, WizardOutfit } from '../types/match';
 import { QUICK_TEMPLATES, type QuickMatchTemplate } from '../utils/matchStorage';
+import { drawWizardOutfit } from '../utils/outfitRenderer';
+import {
+  ACHIEVEMENTS,
+  QUEST_POOL,
+  XP_PER_LEVEL,
+  accuracyLabel,
+  favoriteBook,
+  levelFromXp,
+  prestigeRank,
+  type ProgressionState,
+} from '../utils/progression';
+import {
+  downloadReplayFile,
+  parseReplay,
+  type ReplayFile,
+  type ReplayLibraryItem,
+} from '../engine/replay';
 import { WandsBundleIcon } from './Icons';
 import { VerticalSpellbookSidebar } from './VerticalSpellbookSidebar';
 
 interface LobbyScreenProps {
   playerName: string;
   onChangePlayerName: (name: string) => void;
+  wizardOutfit: WizardOutfit;
   loadoutIds: string[];
   spellById: Map<string, Spell>;
   bookById: Map<string, Spellbook>;
   unlockedFamiliarBook: Spellbook | null;
   chatMessages: ChatMessage[];
+  progression: ProgressionState;
+  replayLibrary: ReplayLibraryItem[];
   onSendChat: (text: string) => void;
   onEditSpellbook: () => void;
+  onOpenCharacterCreation: () => void;
+  onOpenSettings: () => void;
   onLaunchTemplate: (template: QuickMatchTemplate) => void;
   onHostOnlineRoom: () => void;
   onJoinOnlineRoom: (roomCode: string) => void;
+  onWatchReplay: (file: ReplayFile) => void;
+  onImportReplay: (file: ReplayFile) => void;
+  onDeleteReplay: (id: string) => void;
+  onWarnToast?: (message: string) => void;
 }
 
 export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   playerName,
   onChangePlayerName,
+  wizardOutfit,
   loadoutIds,
   spellById,
   bookById,
   unlockedFamiliarBook,
   chatMessages,
+  progression,
+  replayLibrary,
   onSendChat,
   onEditSpellbook,
+  onOpenCharacterCreation,
+  onOpenSettings,
   onLaunchTemplate,
   onHostOnlineRoom,
   onJoinOnlineRoom,
+  onWatchReplay,
+  onImportReplay,
+  onDeleteReplay,
+  onWarnToast,
 }) => {
-  const [leftTab, setLeftTab] = useState<'lobby' | 'bots' | 'guide'>('lobby');
+  const [leftTab, setLeftTab] = useState<'quests' | 'wands' | 'replays' | 'guide'>('quests');
   const [roomInput, setRoomInput] = useState('');
   const [chatInput, setChatInput] = useState('');
+  const outfitCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const replayFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const level = levelFromXp(progression.xp);
+  const prestige = prestigeRank(progression.xp);
+  const levelXp = progression.xp % XP_PER_LEVEL;
+  const levelPct = Math.round((levelXp / XP_PER_LEVEL) * 100);
+  const favBookId = favoriteBook(progression);
+  const favBookName = favBookId ? bookById.get(favBookId)?.shortName ?? favBookId : 'None';
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    try {
+      const text = await f.text();
+      const parsed = parseReplay(text);
+      onImportReplay(parsed);
+    } catch {
+      onWarnToast?.('Invalid .arcreplay.json file');
+    }
+  };
+
+  useEffect(() => {
+    const canvas = outfitCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const g = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    g.addColorStop(0, '#14172b');
+    g.addColorStop(1, '#252b4a');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#3b4466';
+    ctx.beginPath();
+    ctx.ellipse(canvas.width / 2, canvas.height * 0.84, 34, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    drawWizardOutfit(ctx, canvas.width / 2, canvas.height * 0.54, 1, wizardOutfit, {
+      scale: 2.0,
+    });
+  }, [wizardOutfit]);
 
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,17 +150,29 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   return (
     <div className="lobby-shell">
       <div className="lobby-main-grid">
-        {/* Left Column: Profile + Lobby/Bots/Guide Tabs + Spell Selection button */}
-        <section className="lobby-left-panel" aria-label="Arcanist Profile and Roster">
+        {/* Left Column: Profile + Quests/Wands/Replays/Guide Tabs + Spell Selection button */}
+        <section className="lobby-left-panel" aria-label="Arcanist Profile and Progression">
           <div className="lobby-profile-card">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--flame-gold)', fontWeight: 700, fontSize: '0.82rem' }}>
-                <WandsBundleIcon size={20} />
-                Arcanist Profile
+                <WandsBundleIcon size={18} />
+                Lv {level}
+                {prestige > 0 && <span className="game-badge gold">P{prestige}</span>}
               </span>
-              <span className="game-badge gold">Web Arena</span>
+              <span className="game-badge gold">
+                {progression.totalWins}W / {progression.totalMatches}M
+              </span>
             </div>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: '0.73rem', color: 'var(--text-secondary)' }}>
+
+            <div className="xp-bar-track" title={`${levelXp} / ${XP_PER_LEVEL} XP to Lv ${level + 1}`}>
+              <div className="xp-bar-fill" style={{ width: `${levelPct}%` }} />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.67rem', color: 'var(--text-secondary)' }}>
+              <span>{accuracyLabel(progression)}</span>
+              <span>Fav: {favBookName}</span>
+            </div>
+
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: '0.71rem', color: 'var(--text-secondary)' }}>
               Wizard Name:
               <input
                 type="text"
@@ -91,79 +188,239 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           <div className="lobby-tabs-row">
             <button
               type="button"
-              className={`lobby-tab-btn ${leftTab === 'lobby' ? 'is-active' : ''}`}
-              onClick={() => setLeftTab('lobby')}
+              className={`lobby-tab-btn ${leftTab === 'quests' ? 'is-active' : ''}`}
+              onClick={() => setLeftTab('quests')}
             >
-              Lobby
+              Quests
             </button>
             <button
               type="button"
-              className={`lobby-tab-btn ${leftTab === 'bots' ? 'is-active' : ''}`}
-              onClick={() => setLeftTab('bots')}
+              className={`lobby-tab-btn ${leftTab === 'wands' ? 'is-active' : ''}`}
+              onClick={() => setLeftTab('wands')}
             >
-              AI Rivals
+              Wands
+            </button>
+            <button
+              type="button"
+              className={`lobby-tab-btn ${leftTab === 'replays' ? 'is-active' : ''}`}
+              onClick={() => setLeftTab('replays')}
+            >
+              Replays ({replayLibrary.length})
             </button>
             <button
               type="button"
               className={`lobby-tab-btn ${leftTab === 'guide' ? 'is-active' : ''}`}
               onClick={() => setLeftTab('guide')}
             >
-              Controls
+              Guide
             </button>
           </div>
 
           <div className="lobby-tab-body">
-            {leftTab === 'lobby' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                <div className="lobby-roster-item is-self">
-                  <span>{playerName || 'Archmage'} (You)</span>
-                  <span className="game-badge gold">Ready</span>
+            {leftTab === 'quests' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--sky-blue-title)' }}>
+                  Daily Quests ({progression.questsDate})
                 </div>
-                <div className="lobby-roster-item">
-                  <span>Bot Ignis (Pyromancer)</span>
-                  <span className="game-badge">AI · Normal</span>
+                {progression.quests.map((q) => {
+                  const def = QUEST_POOL.find((d) => d.id === q.id);
+                  if (!def) return null;
+                  const pct = Math.min(100, Math.round((q.progress / def.target) * 100));
+                  return (
+                    <div key={q.id} className={`quest-card ${q.completed ? 'is-done' : ''}`}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                        <span style={{ fontSize: '0.73rem', fontWeight: 700, color: q.completed ? '#4ade80' : '#fff' }}>
+                          {q.completed && <CheckCircle2 size={11} style={{ marginRight: 4, verticalAlign: 'middle' }} />}
+                          {def.title}
+                        </span>
+                        <span className="game-badge gold">+{def.xp} XP</span>
+                      </div>
+                      <div className="xp-bar-track" style={{ height: 5 }}>
+                        <div className="xp-bar-fill" style={{ width: `${pct}%` }} />
+                      </div>
+                      <div style={{ fontSize: '0.66rem', color: 'var(--text-secondary)' }}>
+                        {q.progress} / {def.target}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--sky-blue-title)', marginTop: 4 }}>
+                  Achievements ({Object.keys(progression.achievements).length}/{ACHIEVEMENTS.length})
                 </div>
-                <div className="lobby-roster-item">
-                  <span>Bot Seraphina (Overlight)</span>
-                  <span className="game-badge">AI · Normal</span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {ACHIEVEMENTS.map((a) => {
+                    const unlocked = Boolean(progression.achievements[a.id]);
+                    return (
+                      <span
+                        key={a.id}
+                        className={`game-badge ${unlocked ? 'gold' : ''}`}
+                        style={{ opacity: unlocked ? 1 : 0.45 }}
+                        title={`${a.title}: ${a.description}`}
+                      >
+                        <Award size={10} style={{ marginRight: 3 }} />
+                        {a.title}
+                      </span>
+                    );
+                  })}
                 </div>
-                <div className="lobby-roster-item">
-                  <span>Bot Malakor (Underdark)</span>
-                  <span className="game-badge">AI · Archmage</span>
-                </div>
-                <div className="lobby-roster-item">
-                  <span>Bot Chronos (Cogs)</span>
-                  <span className="game-badge">AI · Normal</span>
-                </div>
+
+                {progression.history.length > 0 && (
+                  <>
+                    <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--sky-blue-title)', marginTop: 4 }}>
+                      Recent Matches
+                    </div>
+                    {progression.history.slice(0, 5).map((h, i) => (
+                      <div key={`${h.date}-${i}`} className="lobby-roster-item" style={{ fontSize: '0.69rem' }}>
+                        <span>
+                          <strong style={{ color: h.won ? '#4ade80' : '#fca5a5' }}>
+                            {h.won ? 'W' : 'L'}
+                          </strong>{' '}
+                          {h.mapStyle} · T{h.turns}
+                        </span>
+                        <span style={{ color: 'var(--text-secondary)' }}>{h.damageDealt} dmg</span>
+                      </div>
+                    ))}
+                  </>
+                )}
               </div>
             )}
 
-            {leftTab === 'bots' && (
-              <div style={{ fontSize: '0.77rem', lineHeight: 1.45, color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <p style={{ margin: 0 }}>
-                  <strong style={{ color: 'var(--sky-blue-title)' }}>AI Bot Difficulties:</strong>
-                </p>
-                <div>• <strong>Easy:</strong> Casual aiming scatter, ideal for testing spells.</div>
-                <div>• <strong>Normal:</strong> Compensates for wind, uses shields &amp; Familiars.</div>
-                <div>• <strong>Archmage:</strong> High-precision ballistic solver &amp; aggressive Armageddon play.</div>
+            {leftTab === 'wands' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {[...bookById.values()].map((b) => {
+                  const w = progression.wands[b.id] ?? { games: 0, wins: 0, xp: 0 };
+                  const wandRank = Math.floor(w.xp / 250);
+                  const pct = Math.round(((w.xp % 250) / 250) * 100);
+                  return (
+                    <div key={b.id} className="wand-row">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.73rem' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+                          <span
+                            style={{
+                              width: 8,
+                              height: 8,
+                              borderRadius: '50%',
+                              background: b.accentColor,
+                              display: 'inline-block',
+                            }}
+                          />
+                          {b.shortName}
+                        </span>
+                        <span style={{ fontSize: '0.67rem', color: 'var(--text-secondary)' }}>
+                          Wand {wandRank} · {w.wins}W/{w.games}G
+                        </span>
+                      </div>
+                      <div className="xp-bar-track" style={{ height: 4 }}>
+                        <div className="xp-bar-fill" style={{ width: `${pct}%`, background: b.accentColor }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {leftTab === 'replays' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <button
+                  type="button"
+                  className="game-btn game-btn-sm"
+                  onClick={() => replayFileInputRef.current?.click()}
+                >
+                  <Upload size={12} />
+                  Import .arcreplay.json
+                </button>
+                <input
+                  ref={replayFileInputRef}
+                  type="file"
+                  accept=".json,.arcreplay.json"
+                  style={{ display: 'none' }}
+                  onChange={handleImportFile}
+                />
+                {replayLibrary.length === 0 ? (
+                  <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                    No saved replays yet. Finish a match or import a <code>.arcreplay.json</code> file.
+                  </div>
+                ) : (
+                  replayLibrary.map((item) => (
+                    <div key={item.id} className="replay-row">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 4 }}>
+                        <strong style={{ fontSize: '0.71rem', color: '#fff', wordBreak: 'break-word' }}>
+                          {item.title}
+                        </strong>
+                      </div>
+                      <div style={{ fontSize: '0.66rem', color: 'var(--text-secondary)' }}>
+                        {item.winnerLabel ?? 'Finished'} · {item.createdAt.slice(0, 10)}
+                      </div>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <button
+                          type="button"
+                          className="game-btn game-btn-sm game-btn-primary"
+                          style={{ flex: 1, paddingBlock: 3 }}
+                          onClick={() => {
+                            try {
+                              onWatchReplay(parseReplay(item.json));
+                            } catch {
+                              onWarnToast?.('Could not parse replay');
+                            }
+                          }}
+                        >
+                          <Film size={11} />
+                          Watch
+                        </button>
+                        <button
+                          type="button"
+                          className="game-btn game-btn-sm"
+                          style={{ paddingBlock: 3 }}
+                          title="Export .arcreplay.json"
+                          onClick={() => {
+                            try {
+                              downloadReplayFile(parseReplay(item.json));
+                            } catch {
+                              onWarnToast?.('Could not export replay');
+                            }
+                          }}
+                        >
+                          <Download size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          className="game-btn game-btn-sm game-btn-danger"
+                          style={{ paddingBlock: 3 }}
+                          title="Delete replay"
+                          onClick={() => onDeleteReplay(item.id)}
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
             )}
 
             {leftTab === 'guide' && (
-              <div style={{ fontSize: '0.76rem', lineHeight: 1.45, color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div><strong>Move:</strong> <code>A / D</code> or <code>← / →</code></div>
-                <div><strong>Short Hop:</strong> <code>W / ↑</code> · <strong>High Jump:</strong> <code>Space</code></div>
-                <div><strong>Aim &amp; Fire:</strong> Move mouse to aim trajectory, click canvas (or press <code>F</code>) to cast!</div>
-                <div><strong>Targeted Spells:</strong> Click destination directly on the battlefield.</div>
-                <div><strong>Camera:</strong> Drag minimap, hold right-click drag, or <code>Scroll</code> to zoom.</div>
+              <div style={{ fontSize: '0.75rem', lineHeight: 1.45, color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div><strong>Move:</strong> <code>Z / X</code> (or <code>A/D</code>, <code>←/→</code>)</div>
+                <div><strong>High Jump:</strong> <code>Backspace</code> · <strong>Long Jump:</strong> <code>Enter</code></div>
+                <div><strong>Aim &amp; Fire:</strong> Hold Left-Click to charge, Right-Click cancels; <code>Alt</code> Extends.</div>
+                <div><strong>Units &amp; Fuse:</strong> <code>C / N</code> cycles minions; <code>1–5</code> sets bomb fuse.</div>
+                <div><strong>Camera:</strong> <code>Q / E</code> pan, Right-drag, or <code>Scroll</code> to zoom.</div>
+                <div style={{ marginTop: 4 }}><strong style={{ color: 'var(--sky-blue-title)' }}>AI Difficulties:</strong></div>
+                <div>• <strong>Easy:</strong> Casual scatter for testing.</div>
+                <div>• <strong>Normal:</strong> Wind &amp; shield awareness.</div>
+                <div>• <strong>Archmage:</strong> Ring-out, tower-breaker &amp; minion micro solver.</div>
               </div>
             )}
           </div>
 
-          <div className="lobby-left-actions">
+          <div className="lobby-left-actions" style={{ display: 'flex', gap: 6 }}>
             <button type="button" className="game-btn" style={{ flex: 1 }} onClick={onEditSpellbook}>
               <BookOpen size={14} />
-              Spell Selection
+              Spells
+            </button>
+            <button type="button" className="game-btn" onClick={onOpenSettings} title="Audio & Keybind Settings">
+              <Settings size={14} />
             </button>
           </div>
         </section>
@@ -259,14 +516,41 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           </div>
         </section>
 
-        {/* Right Column: Authentic Vertical 2x8 Saved Spellbook */}
-        <VerticalSpellbookSidebar
-          loadoutIds={loadoutIds}
-          spellById={spellById}
-          bookById={bookById}
-          unlockedFamiliarBook={unlockedFamiliarBook}
-          onEditSpellbook={onEditSpellbook}
-        />
+        {/* Right Column: Vertical 2x8 Saved Spellbook + Saved Outfit Pedestal */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 }}>
+          <VerticalSpellbookSidebar
+            loadoutIds={loadoutIds}
+            spellById={spellById}
+            bookById={bookById}
+            unlockedFamiliarBook={unlockedFamiliarBook}
+            onEditSpellbook={onEditSpellbook}
+          />
+          <div
+            className="lobby-profile-card"
+            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
+          >
+            <canvas
+              ref={outfitCanvasRef}
+              width={92}
+              height={96}
+              style={{ borderRadius: 4, border: '1px solid #48527a', flexShrink: 0 }}
+            />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
+              <strong style={{ color: 'var(--flame-gold)', fontSize: '0.8rem' }}>Saved Outfit</strong>
+              <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+                Customize hat, robe, staves &amp; colors.
+              </span>
+              <button
+                type="button"
+                className="game-btn game-btn-sm"
+                onClick={onOpenCharacterCreation}
+              >
+                <Shirt size={13} />
+                Character Creation
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Bottom Lobby Chat & System Log */}
