@@ -15,8 +15,8 @@ An interactive Spell Selection & Build Analyzer web app inspired by the Steam ga
   - Enforces the 16-spell limit.
   - Locks Level 2 spells until their paired Level 1 spell is equipped, and warns before removing a Level 1 prerequisite.
   - Flags Level 3 spells if fewer than 4 lower-tier spells from that book are equipped.
-- **Build Effectiveness Analyzer:** Real-time Grade (`S`–`D`), Role Coverage (`Offense`, `Defense & Healing`, `Mobility`, `Minions & Towers`), Synergy & Familiar Focus, and Actionable Feedback.
-- **Save, Load & Share:** Persist builds in `localStorage` or copy a `#build=...` shareable URL for friends.
+- **Grimoire Appraisal:** Real-time Rank Seal (`S`–`D`), Combat Readiness meters with spell sprites, Familiar & Synergies tracker, and Arena Counsel.
+- **20 Curated Presets + Save, Load & Share:** Browse 20 rules-legal builds across 7 playstyles (Meta, Burst, Control, Minions, Sustain, Trickster, Hybrid), save your own builds in `localStorage`, or copy a `#build=...` shareable URL for friends.
 
 ## Local Development
 

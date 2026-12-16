@@ -261,6 +261,132 @@ export const WizardCrestIcon: React.FC<{ size?: number; accentColor?: string }> 
   </svg>
 );
 
+export const WandsBundleIcon: React.FC<{ size?: number }> = ({ size = 28 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 48 48"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+  >
+    {/* Three crossed glowing Arcanist Wands */}
+    <path d="M12 40 L31 11" stroke="#0f172a" strokeWidth="6" strokeLinecap="round" />
+    <path d="M12 40 L31 11" stroke="#8b5cf6" strokeWidth="3.2" strokeLinecap="round" />
+    <path d="M24 42 L24 9" stroke="#0f172a" strokeWidth="6" strokeLinecap="round" />
+    <path d="M24 42 L24 9" stroke="#a855f7" strokeWidth="3.2" strokeLinecap="round" />
+    <path d="M36 40 L17 11" stroke="#0f172a" strokeWidth="6" strokeLinecap="round" />
+    <path d="M36 40 L17 11" stroke="#7c3aed" strokeWidth="3.2" strokeLinecap="round" />
+    {/* Glowing orb tips */}
+    <circle cx="31" cy="10" r="3.4" fill="#e879f9" stroke="#0f172a" strokeWidth="1.6" />
+    <circle cx="24" cy="8" r="3.8" fill="#ffd447" stroke="#0f172a" strokeWidth="1.6" />
+    <circle cx="17" cy="10" r="3.4" fill="#38bdf8" stroke="#0f172a" strokeWidth="1.6" />
+    {/* Gold binding sash */}
+    <rect x="17" y="25" width="14" height="5" rx="2" fill="#facc15" stroke="#0f172a" strokeWidth="1.8" />
+  </svg>
+);
+
+export const CounselRuneIcon: React.FC<{
+  severity: 'warning' | 'synergy' | 'tip';
+  size?: number;
+}> = ({ severity, size = 20 }) => {
+  if (severity === 'warning') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <polygon
+          points="12,2 22,20 2,20"
+          fill="#f59e0b"
+          stroke="#0b0d18"
+          strokeWidth="2"
+          strokeLinejoin="round"
+        />
+        <rect x="10.9" y="8" width="2.2" height="6" rx="1" fill="#0b0d18" />
+        <circle cx="12" cy="16.8" r="1.3" fill="#0b0d18" />
+      </svg>
+    );
+  }
+  if (severity === 'synergy') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <polygon
+          points="12,2 14.9,8.4 21.8,9.2 16.6,14 18,21 12,17.5 6,21 7.4,14 2.2,9.2 9.1,8.4"
+          fill="#4ade80"
+          stroke="#0b0d18"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <polygon
+        points="12,2 20,12 12,22 4,12"
+        fill="#5eb8ff"
+        stroke="#0b0d18"
+        strokeWidth="1.9"
+        strokeLinejoin="round"
+      />
+      <circle cx="12" cy="12" r="2.6" fill="#e0f2fe" />
+    </svg>
+  );
+};
+
+export const PrestigeRankSeal: React.FC<{
+  grade: string;
+  score: number;
+  totalSpells: number;
+  size?: number;
+}> = ({ grade, score, totalSpells, size = 94 }) => {
+  const palette =
+    grade === 'S'
+      ? { outer: '#ffd447', mid: '#f97316', inner: '#3b1c0a', text: '#fff3b0' }
+      : grade === 'A'
+        ? { outer: '#eab308', mid: '#38bdf8', inner: '#152542', text: '#fef08a' }
+        : grade === 'B'
+          ? { outer: '#7dd3fc', mid: '#3b82f6', inner: '#13203b', text: '#e0f2fe' }
+          : grade === 'C'
+            ? { outer: '#d97706', mid: '#92400e', inner: '#27170b', text: '#fde68a' }
+            : { outer: '#64748b', mid: '#334155', inner: '#151926', text: '#cbd5e1' };
+
+  return (
+    <div className="prestige-seal-wrap" style={{ width: size, height: size }}>
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 100 100"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true"
+      >
+        {/* Crossed Wands Behind Crest */}
+        <line x1="16" y1="84" x2="84" y2="16" stroke="#0b0d18" strokeWidth="7" strokeLinecap="round" />
+        <line x1="16" y1="84" x2="84" y2="16" stroke={palette.mid} strokeWidth="3.5" strokeLinecap="round" />
+        <line x1="84" y1="84" x2="16" y2="16" stroke="#0b0d18" strokeWidth="7" strokeLinecap="round" />
+        <line x1="84" y1="84" x2="16" y2="16" stroke={palette.mid} strokeWidth="3.5" strokeLinecap="round" />
+
+        {/* Octagonal Scalloped Crest */}
+        <polygon
+          points="50,6 68,13 87,32 94,50 87,68 68,87 50,94 32,87 13,68 6,50 13,32 32,13"
+          fill={palette.outer}
+          stroke="#090b16"
+          strokeWidth="4"
+        />
+        <circle cx="50" cy="50" r="35" fill={palette.inner} stroke="#090b16" strokeWidth="3" />
+        <circle cx="50" cy="50" r="31" stroke={palette.outer} strokeWidth="1.5" strokeOpacity="0.65" />
+      </svg>
+      <div className="prestige-seal-text">
+        <span className="prestige-seal-grade" style={{ color: palette.text }}>
+          {grade}
+        </span>
+        <span className="prestige-seal-score">
+          {totalSpells === 0 ? 'EMPTY' : `${score} / 100`}
+        </span>
+      </div>
+    </div>
+  );
+};
+
 export const OpenBookPedestal: React.FC<{
   children: React.ReactNode;
   accentColor?: string;

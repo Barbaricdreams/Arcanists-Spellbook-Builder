@@ -1,25 +1,69 @@
 import React from 'react';
-import {
-  Activity,
-  AlertTriangle,
-  Crown,
-  Lightbulb,
-  ShieldCheck,
-  Sparkles,
-} from 'lucide-react';
 import type { BuildAnalysis, RoleCoverageMetric } from '../types/spells';
-import { BookMedallion } from './Icons';
+import { resolveAssetUrl } from '../utils/assets';
+import {
+  BookMedallion,
+  CounselRuneIcon,
+  FamiliarSprite,
+  PrestigeRankSeal,
+  WandsBundleIcon,
+} from './Icons';
 
 interface BuildAnalyzerProps {
   analysis: BuildAnalysis;
 }
 
-const ROLE_COLORS: Record<RoleCoverageMetric['key'], string> = {
-  offense: 'linear-gradient(90deg, #dc2626, #ff8c2b)',
-  defenseHealing: 'linear-gradient(90deg, #16a34a, #4ade80)',
-  mobility: 'linear-gradient(90deg, #0284c7, #5eb8ff)',
-  minionsTowers: 'linear-gradient(90deg, #ca8a04, #ffd447)',
+const ROLE_META: Record<
+  RoleCoverageMetric['key'],
+  { icon: string; barGradient: string }
+> = {
+  offense: {
+    icon: '/icons/spells/flame/fire-ball.png',
+    barGradient: 'linear-gradient(180deg, #ff7833 0%, #c92a14 100%)',
+  },
+  defenseHealing: {
+    icon: '/icons/spells/overlight/protection-shield.png',
+    barGradient: 'linear-gradient(180deg, #4ade80 0%, #15803d 100%)',
+  },
+  mobility: {
+    icon: '/icons/spells/arcane/arcane-gate.png',
+    barGradient: 'linear-gradient(180deg, #60c5ff 0%, #1d5fb8 100%)',
+  },
+  minionsTowers: {
+    icon: '/icons/spells/stone/fortress.png',
+    barGradient: 'linear-gradient(180deg, #ffd447 0%, #b4690e 100%)',
+  },
 };
+
+function getRankTitle(grade: BuildAnalysis['grade']): string {
+  switch (grade) {
+    case 'S':
+      return 'Archmage Tier';
+    case 'A':
+      return 'Master Arcanist';
+    case 'B':
+      return 'Battle Mage';
+    case 'C':
+      return 'Apprentice';
+    case 'D':
+      return 'Novice';
+    default:
+      return 'Unranked';
+  }
+}
+
+function formatRoleStatus(status: RoleCoverageMetric['status']): string {
+  switch (status) {
+    case 'strong':
+      return 'Strong';
+    case 'solid':
+      return 'Solid';
+    case 'low':
+      return 'Low';
+    default:
+      return 'Missing';
+  }
+}
 
 export const BuildAnalyzer: React.FC<BuildAnalyzerProps> = ({ analysis }) => {
   const roleList: RoleCoverageMetric[] = [
@@ -30,155 +74,186 @@ export const BuildAnalyzer: React.FC<BuildAnalyzerProps> = ({ analysis }) => {
   ];
 
   return (
-    <section className="analyzer-window" aria-label="Build Effectiveness Analyzer">
+    <section className="analyzer-window" aria-label="Grimoire Appraisal">
+      {/* Top Game-Styled Appraisal Strip */}
       <div className="analyzer-header">
-        <h2 className="analyzer-heading">
-          <Activity size={17} />
-          Build Effectiveness Analyzer
-        </h2>
-        <span className="game-badge gold">
-          {analysis.totalSpells}/{analysis.maxSlots} Spells Evaluated
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <WandsBundleIcon size={26} />
+          <h2 className="analyzer-heading">Grimoire Appraisal</h2>
+          <span className="appraisal-subtitle">
+            Build Effectiveness &amp; Arena Readiness
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {analysis.bookBreakdown.map((entry) => (
+            <span
+              key={entry.book.id}
+              className={`appraisal-book-chip ${entry.familiarUnlocked ? 'is-unlocked' : ''}`}
+              title={`${entry.book.name}: ${entry.totalCount}/${entry.equippableTotal} spells`}
+            >
+              <BookMedallion book={entry.book} size={18} />
+              <span>
+                {entry.book.shortName} {entry.totalCount}/{entry.equippableTotal}
+                {entry.familiarUnlocked ? ' ★' : ''}
+              </span>
+            </span>
+          ))}
+          <span className="appraisal-slot-count">
+            {analysis.totalSpells} / {analysis.maxSlots} Spells
+          </span>
+        </div>
       </div>
 
+      {/* 4 Authentic Dark-Charcoal Game Compartments */}
       <div className="analyzer-grid">
-        {/* Overall Grade */}
-        <div className="analyzer-card score-card">
-          <div className="grade-ring">
-            <span className="grade-letter">{analysis.grade}</span>
-            <span className="grade-score">
-              {analysis.totalSpells === 0 ? 'Empty' : `${analysis.overallScore} / 100`}
-            </span>
-          </div>
-          <div style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-            {analysis.primaryBook
-              ? `${analysis.primaryBook.book.shortName} Core`
-              : 'No Build Active'}
-          </div>
-          <div style={{ fontSize: '0.73rem', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
-            {analysis.primaryBook?.familiarUnlocked
-              ? `★ ${analysis.primaryBook.book.familiar.name} Familiar Unlocked`
-              : analysis.primaryBook
-                ? `${analysis.primaryBook.totalCount}/${analysis.primaryBook.equippableTotal} toward ${analysis.primaryBook.book.familiar.name}`
-                : 'Add spells to evaluate role coverage & synergies.'}
+        {/* 1. Build Rank Seal */}
+        <div className="appraisal-panel score-card">
+          <PrestigeRankSeal
+            grade={analysis.grade}
+            score={analysis.overallScore}
+            totalSpells={analysis.totalSpells}
+            size={92}
+          />
+          <div className="appraisal-rank-title">{getRankTitle(analysis.grade)}</div>
+          <div className="appraisal-rank-sub">
+            {analysis.primaryBook ? (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <BookMedallion book={analysis.primaryBook.book} size={18} />
+                {analysis.primaryBook.book.shortName} Core
+              </span>
+            ) : (
+              'Select spells from the wheel'
+            )}
           </div>
         </div>
 
-        {/* Role Coverage */}
-        <div className="analyzer-card">
-          <h3 className="analyzer-sub-title">
-            <ShieldCheck size={14} />
-            Role Coverage
-          </h3>
-          {roleList.map((role) => (
-            <div key={role.key} className="role-row">
-              <div className="role-label-row">
-                <span>
-                  {role.label}{' '}
-                  <strong style={{ color: 'var(--text-primary)' }}>({role.count})</strong>
-                </span>
-                <span className={`role-status-tag status-${role.status}`}>{role.status}</span>
-              </div>
-              <div className="progress-track">
-                <div
-                  className="progress-fill"
-                  style={{
-                    width: `${role.percent}%`,
-                    background: ROLE_COLORS[role.key],
-                  }}
-                />
-              </div>
-            </div>
-          ))}
+        {/* 2. Combat Readiness (Real Spell Sprites + Glossy Game Meters) */}
+        <div className="appraisal-panel">
+          <h3 className="appraisal-title">Combat Readiness</h3>
+          <div className="readiness-list">
+            {roleList.map((role) => {
+              const meta = ROLE_META[role.key];
+              return (
+                <div key={role.key} className="readiness-row">
+                  <div className="readiness-label-row">
+                    <span className="readiness-name">
+                      <img
+                        src={resolveAssetUrl(meta.icon)}
+                        alt={role.label}
+                        width={22}
+                        height={22}
+                        className="readiness-sprite"
+                      />
+                      <span>{role.label}</span>
+                    </span>
+                    <span className={`readiness-readout status-${role.status}`}>
+                      {role.count} · {formatRoleStatus(role.status)}
+                    </span>
+                  </div>
+                  <div className="game-meter-track">
+                    <div
+                      className="game-meter-fill"
+                      style={{
+                        width: `${role.percent}%`,
+                        background: meta.barGradient,
+                      }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Synergy & Familiar Focus */}
-        <div className="analyzer-card">
-          <h3 className="analyzer-sub-title">
-            <Crown size={14} />
-            Synergy &amp; Familiar Focus
-          </h3>
+        {/* 3. Familiar & Synergies */}
+        <div className="appraisal-panel">
+          <h3 className="appraisal-title">Familiar &amp; Synergies</h3>
 
-          {analysis.bookBreakdown.length > 0 ? (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-              {analysis.bookBreakdown.map((entry) => (
-                <span
-                  key={entry.book.id}
-                  className={`game-badge ${entry.familiarUnlocked ? 'gold' : ''}`}
-                >
-                  <BookMedallion book={entry.book} size={15} />
-                  {entry.book.shortName}: {entry.totalCount}/{entry.equippableTotal}
-                  {entry.familiarUnlocked ? ' ★' : ''}
-                </span>
-              ))}
+          {analysis.primaryBook ? (
+            <div className="familiar-focus-box">
+              <div className="familiar-focus-sprite">
+                <FamiliarSprite book={analysis.primaryBook.book} size={36} />
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="familiar-focus-name">
+                  {analysis.primaryBook.book.familiar.name}{' '}
+                  <span
+                    style={{
+                      fontSize: '0.68rem',
+                      color: analysis.primaryBook.familiarUnlocked
+                        ? '#ffd447'
+                        : '#939eb8',
+                    }}
+                  >
+                    {analysis.primaryBook.familiarUnlocked
+                      ? '★ Unlocked'
+                      : `(${analysis.primaryBook.totalCount}/${analysis.primaryBook.equippableTotal})`}
+                  </span>
+                </div>
+                <div className="game-meter-track" style={{ marginTop: 4, height: 8 }}>
+                  <div
+                    className="game-meter-fill"
+                    style={{
+                      width: `${analysis.primaryBook.familiarProgressPercent}%`,
+                      background: analysis.primaryBook.familiarUnlocked
+                        ? 'linear-gradient(180deg, #ffe066 0%, #d97706 100%)'
+                        : 'linear-gradient(180deg, #60c5ff 0%, #2563eb 100%)',
+                    }}
+                  />
+                </div>
+              </div>
             </div>
           ) : (
-            <p style={{ margin: 0, fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-              Book distribution and Familiar unlock progress will appear here.
-            </p>
+            <div className="recessed-slate-note">
+              Equip all 12 spells of a Spellbook to unlock its Familiar bonus.
+            </div>
           )}
 
           <div className="synergy-list">
             {analysis.underchargedLevel3s.map((u) => (
-              <div
-                key={u.spell.id}
-                className="synergy-item"
-                style={{ borderLeftColor: 'var(--warning)' }}
-              >
-                <strong style={{ color: '#fcd34d' }}>
+              <div key={u.spell.id} className="recessed-entry is-warn">
+                <div className="recessed-entry-title">
                   ⚠ {u.spell.name} Undercharged ({u.currentLowerTier}/4)
-                </strong>
-                <span>
+                </div>
+                <div className="recessed-entry-desc">
                   Needs {u.needed} more {u.bookName} Lv 1/2 spell{u.needed > 1 ? 's' : ''} to
                   unlock reliably in-match.
-                </span>
+                </div>
               </div>
             ))}
 
             {analysis.synergies.length > 0 ? (
-              analysis.synergies.slice(0, 3).map((syn) => (
-                <div
-                  key={syn.id}
-                  className="synergy-item"
-                  style={{ borderLeftColor: syn.accentColor }}
-                >
-                  <strong>{syn.title}</strong>
-                  <span>{syn.detail}</span>
+              analysis.synergies.slice(0, 2).map((syn) => (
+                <div key={syn.id} className="recessed-entry">
+                  <div className="recessed-entry-title">{syn.title}</div>
+                  <div className="recessed-entry-desc">{syn.detail}</div>
                 </div>
               ))
             ) : (
-              <div className="synergy-item" style={{ borderLeftColor: '#64748b' }}>
-                <strong>No Major Synergies Yet</strong>
-                <span>
-                  Combine paired spells (e.g. Summon Imps + Imp Destruction, Pegasus + Paladin,
-                  or a full 12-spell book) to unlock Familiar &amp; combo bonuses.
-                </span>
+              <div className="recessed-entry">
+                <div className="recessed-entry-title">Awaiting Spell Combos</div>
+                <div className="recessed-entry-desc">
+                  Pair Imp Detonation, Pegasus + Paladin, or a full 12-spell book for synergy bonuses.
+                </div>
               </div>
             )}
           </div>
         </div>
 
-        {/* Actionable Feedback */}
-        <div className="analyzer-card">
-          <h3 className="analyzer-sub-title">
-            <Lightbulb size={14} />
-            Actionable Feedback
-          </h3>
-
-          <div className="tips-list">
+        {/* 4. Arena Counsel (Actionable Feedback) */}
+        <div className="appraisal-panel">
+          <h3 className="appraisal-title">Arena Counsel</h3>
+          <div className="counsel-list">
             {analysis.tips.map((tip) => (
-              <div key={tip.id} className={`tip-card severity-${tip.severity}`}>
-                <div className="tip-title">
-                  {tip.severity === 'warning' ? (
-                    <AlertTriangle size={13} color="#f59e0b" />
-                  ) : tip.severity === 'synergy' ? (
-                    <Sparkles size={13} color="#22c55e" />
-                  ) : (
-                    <Lightbulb size={13} color="#5eb8ff" />
-                  )}
-                  <span>{tip.title}</span>
+              <div key={tip.id} className={`counsel-row severity-${tip.severity}`}>
+                <span className="counsel-icon-slot">
+                  <CounselRuneIcon severity={tip.severity} size={17} />
+                </span>
+                <div style={{ minWidth: 0 }}>
+                  <div className="counsel-title">{tip.title}</div>
+                  <div className="counsel-msg">{tip.message}</div>
                 </div>
-                <div className="tip-msg">{tip.message}</div>
               </div>
             ))}
           </div>

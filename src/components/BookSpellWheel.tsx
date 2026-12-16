@@ -11,6 +11,7 @@ import {
   FamiliarSprite,
   OpenBookPedestal,
   SpellSigilIcon,
+  WandsBundleIcon,
 } from './Icons';
 
 interface BookSpellWheelProps {
@@ -225,7 +226,11 @@ export const BookSpellWheel: React.FC<BookSpellWheelProps> = ({
       </div>
 
       <div className="ring-status-readout">
-        <div className="ring-status-title">
+        <div
+          className="ring-status-title"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+        >
+          <WandsBundleIcon size={20} />
           {showFamiliarSpells
             ? `${book.familiar.name} Familiar Spells`
             : `${book.shortName} · ${equippedInBook} / ${equippableSpells.length} Equipped`}

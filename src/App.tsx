@@ -9,7 +9,7 @@ import {
 } from './utils/rules';
 import { analyzeBuild } from './utils/analyzer';
 import {
-  STARTER_PRESETS,
+  CURATED_PRESETS,
   createShareableBuildUrl,
   deleteSavedBuild,
   loadBuildFromUrl,
@@ -312,25 +312,25 @@ export function App() {
         <main className="game-window">
           <div className="window-meta-strip">
             <div className="meta-pill-group">
-              <span className="game-meta-tag">
-                <strong>Arcanists Spellbook Builder &amp; Analyzer</strong>
+              <span className="game-meta-tag" style={{ color: '#f4d678' }}>
+                Arcanists Spellbook Builder &amp; Analyzer
               </span>
               <span className="game-meta-tag">
-                Restriction: <strong>Standard (16-Slot Spellbook)</strong>
+                Restrictions: <strong>Standard (16-Slot)</strong>
               </span>
               <span className="game-meta-tag">
-                Books Loaded: <strong>{spellsDb.books.length}</strong>
+                Spellbooks: <strong>{spellsDb.books.length}</strong>
               </span>
             </div>
             <div className="meta-pill-group">
               <span className="game-meta-tag">
-                Slots:{' '}
+                Equipped:{' '}
                 <strong>
                   {loadoutIds.length}/{spellsDb.maxLoadoutSlots}
                 </strong>
               </span>
               <span className="game-meta-tag">
-                Build Grade: <strong>{analysis.grade}</strong>
+                Appraisal Rank: <strong>{analysis.grade}</strong>
               </span>
             </div>
           </div>
@@ -394,9 +394,11 @@ export function App() {
         {/* Modals */}
         <SaveLoadModal
           isOpen={saveLoadOpen}
-          loadoutCount={loadoutIds.length}
+          currentLoadoutIds={loadoutIds}
           savedBuilds={savedBuilds}
-          presets={STARTER_PRESETS}
+          presets={CURATED_PRESETS}
+          spellById={spellById}
+          bookById={bookById}
           onClose={() => setSaveLoadOpen(false)}
           onSaveBuild={handleSaveBuild}
           onLoadBuild={handleLoadBuild}

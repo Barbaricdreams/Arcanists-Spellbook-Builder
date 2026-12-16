@@ -1,82 +1,22 @@
-import type { SavedBuild } from '../types/spells';
+import rawPresetsData from '../data/presetsData.json';
+import type { PresetBuild, PresetPlaystyle, SavedBuild } from '../types/spells';
 
 const STORAGE_KEY = 'arcanists_spellbook_builds_v1';
 const DRAFT_KEY = 'arcanists_spellbook_draft_v1';
 
-export const STARTER_PRESETS: SavedBuild[] = [
-  {
-    id: 'preset-pyromancer',
-    name: 'Pyromancer Full Flame + Arcane Flex',
-    isPreset: true,
-    updatedAt: 'Starter Preset',
-    spellIds: [
-      'fire-ball',
-      'lava-bomb',
-      'flame-shield',
-      'napalm',
-      'rain-of-fire',
-      'fire-arrow',
-      'magma-bomb',
-      'flame-wall',
-      'napalm-bomb',
-      'rain-of-arrows',
-      'volcano',
-      'summon-flame-dragon',
-      'arcane-gate',
-      'arcane-arrow',
-      'arcane-flash',
-      'arcane-tower',
-    ],
-  },
-  {
-    id: 'preset-overlight',
-    name: 'Overlight Guardian + Arcane Gate',
-    isPreset: true,
-    updatedAt: 'Starter Preset',
-    spellIds: [
-      'protection-shield',
-      'shining-bolt',
-      'sphere-of-healing',
-      'summon-pegasus',
-      'forest-seed',
-      'castle-of-light',
-      'sky-ray',
-      'rising-star',
-      'summon-paladin',
-      'summon-pixies',
-      'invulnerability-shield',
-      'shining-power',
-      'arcane-gate',
-      'arcane-portal',
-      'arcane-flash',
-      'arcane-zero-shield',
-    ],
-  },
-  {
-    id: 'preset-lich-hybrid',
-    name: 'Underdark Lich + Arcane Core',
-    isPreset: true,
-    updatedAt: 'Starter Preset',
-    spellIds: [
-      'drain-bolt',
-      'aura-of-decay',
-      'den-of-darkness',
-      'summon-swarm',
-      'raise-dead',
-      'rain-of-chaos',
-      'death-bomb',
-      'dark-defences',
-      'summon-dark-knight',
-      'curse-of-death',
-      'swallowing-pit',
-      'lichdom',
-      'arcane-gate',
-      'arcane-arrow',
-      'arcane-energiser',
-      'arcane-flash',
-    ],
-  },
+export const PRESET_PLAYSTYLES: PresetPlaystyle[] = [
+  'Meta / Competitive',
+  'Burst & Nuke',
+  'Control & Ring-Out',
+  'Minions & Swarm',
+  'Tank & Sustain',
+  'Mobility & Trickster',
+  'Creative & Hybrid',
 ];
+
+export const CURATED_PRESETS: PresetBuild[] = rawPresetsData as PresetBuild[];
+
+export const STARTER_PRESETS: PresetBuild[] = CURATED_PRESETS;
 
 export function loadSavedBuilds(): SavedBuild[] {
   try {

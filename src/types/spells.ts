@@ -80,6 +80,26 @@ export interface SavedBuild {
   isPreset?: boolean;
 }
 
+export type PresetPlaystyle =
+  | 'Meta / Competitive'
+  | 'Burst & Nuke'
+  | 'Control & Ring-Out'
+  | 'Minions & Swarm'
+  | 'Tank & Sustain'
+  | 'Mobility & Trickster'
+  | 'Creative & Hybrid';
+
+export type PresetDifficulty = 'Beginner' | 'Intermediate' | 'Advanced';
+
+export interface PresetBuild extends SavedBuild {
+  playstyle: PresetPlaystyle;
+  difficulty: PresetDifficulty;
+  primaryBookId: string;
+  isFullBook: boolean;
+  summary: string;
+  keyCombo: string;
+}
+
 export type RoleStatus = 'missing' | 'low' | 'solid' | 'strong';
 
 export interface RoleCoverageMetric {

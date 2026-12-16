@@ -80,7 +80,8 @@ for (const entry of entries) {
     continue;
   }
 
-  const imgRes = await fetch(url, {
+  const originalUrl = url.includes('?') ? `${url}&format=original` : `${url}?format=original`;
+  const imgRes = await fetch(originalUrl, {
     headers: { 'User-Agent': 'ArcanistsSpellbookBuilder/1.0' },
   });
   if (!imgRes.ok) {
