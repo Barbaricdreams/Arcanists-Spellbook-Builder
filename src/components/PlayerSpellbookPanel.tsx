@@ -6,6 +6,7 @@ import {
   getLowerTierCountForBook,
   isLevel3Undercharged,
   isPrerequisiteMet,
+  isRequiredSpell,
 } from '../utils/rules';
 import {
   FamiliarSprite,
@@ -135,9 +136,13 @@ export const PlayerSpellbookPanel: React.FC<PlayerSpellbookPanelProps> = ({
               type="button"
               className="grid-ctrl-btn is-clear"
               onClick={onClearAll}
-              disabled={loadoutIds.length === 0}
-              title="Clear all spells from your 16-slot Spellbook"
-              aria-label="Clear all spells"
+              disabled={loadoutIds.length <= 1}
+              title={
+                loadoutIds.length <= 1
+                  ? 'Arcane Gate is locked in Slot 1'
+                  : 'Clear all optional spells (keeps Arcane Gate in Slot 1)'
+              }
+              aria-label="Clear optional spells"
             >
               ✕
             </button>
@@ -170,6 +175,7 @@ export const PlayerSpellbookPanel: React.FC<PlayerSpellbookPanelProps> = ({
               }
 
               const spellBook = bookById.get(spell.bookId) ?? activeBook;
+              const isRequired = isRequiredSpell(spell.id);
               const undercharged = isLevel3Undercharged(
                 spell,
                 loadoutIds,
@@ -182,11 +188,21 @@ export const PlayerSpellbookPanel: React.FC<PlayerSpellbookPanelProps> = ({
                 <button
                   key={spell.id}
                   type="button"
-                  className={`spell-square-btn is-equipped ${
-                    undercharged ? 'is-undercharged' : ''
-                  } ${isInspected ? 'is-inspected' : ''}`}
-                  title={`${spell.name} (${spellBook.shortName}) — Click to remove`}
-                  aria-label={`Remove ${spell.name} from slot ${idx + 1}`}
+                  className={`spell-square-btn ${
+                    isRequired ? 'is-required' : 'is-equipped'
+                  } ${undercharged ? 'is-undercharged' : ''} ${
+                    isInspected ? 'is-inspected' : ''
+                  }`}
+                  title={
+                    isRequired
+                      ? `${spell.name} (Required — Locked in Slot 1)`
+                      : `${spell.name} (${spellBook.shortName}) — Click to remove`
+                  }
+                  aria-label={
+                    isRequired
+                      ? `${spell.name} (Required in Slot 1)`
+                      : `Remove ${spell.name} from slot ${idx + 1}`
+                  }
                   onMouseEnter={() => onHoverSpell(spell)}
                   onMouseLeave={() => onHoverSpell(null)}
                   onFocus={() => onHoverSpell(spell)}
@@ -201,6 +217,7 @@ export const PlayerSpellbookPanel: React.FC<PlayerSpellbookPanelProps> = ({
                     accentColor={spellBook.accentColor}
                     size={42}
                   />
+                  {isRequired && <span className="square-tier-tag req">REQ</span>}
                   {spell.tier === 3 && <span className="square-tier-tag">III</span>}
                   {undercharged && (
                     <span
@@ -304,6 +321,13 @@ export const PlayerSpellbookPanel: React.FC<PlayerSpellbookPanelProps> = ({
             </div>
 
             <p className="spell-detail-desc">{activeDetailSpell.description}</p>
+
+            {isRequiredSpell(activeDetailSpell.id) && (
+              <div className="spell-rule-banner">
+                Required Spell: Arcane Gate is permanently locked in Slot 1 of every Arcanist
+                Spellbook.
+              </div>
+            )}
 
             {detailPrereq && (
               <div

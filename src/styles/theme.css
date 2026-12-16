@@ -489,6 +489,16 @@ button {
   box-shadow: 0 0 14px rgba(255, 212, 71, 0.52), inset 0 0 8px rgba(255, 212, 71, 0.25);
 }
 
+.ring-slot.is-required {
+  border-color: #38bdf8;
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.6), inset 0 0 8px rgba(255, 212, 71, 0.25);
+}
+
+.ring-slot-tier-pill.req {
+  border-color: #38bdf8;
+  color: #bae6fd;
+}
+
 .ring-slot.is-prereq-highlight {
   border-color: var(--sky-blue-link);
   box-shadow: 0 0 16px rgba(94, 184, 255, 0.85);
@@ -780,6 +790,21 @@ button {
     #181c38 92%
   );
   box-shadow: 0 0 12px rgba(255, 212, 71, 0.35), inset 0 0 8px rgba(255, 212, 71, 0.22);
+}
+
+.spell-square-btn.is-required {
+  border-color: #38bdf8;
+  background: radial-gradient(
+    circle at 50% 45%,
+    rgba(56, 189, 248, 0.28),
+    #181c38 92%
+  );
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.45), inset 0 0 8px rgba(255, 212, 71, 0.2);
+}
+
+.square-tier-tag.req {
+  color: #bae6fd;
+  border: 1px solid rgba(56, 189, 248, 0.65);
 }
 
 .spell-square-btn.is-locked {

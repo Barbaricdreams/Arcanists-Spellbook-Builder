@@ -3,9 +3,12 @@ import { AlertTriangle, Sparkles } from 'lucide-react';
 import rawSpellsData from './data/spellsData.json';
 import type { SavedBuild, Spell, Spellbook, SpellsDatabase } from './types/spells';
 import {
+  REQUIRED_SPELL_ID,
   canAddSpell,
   createLookupMaps,
   getDependentEquippedSpells,
+  isRequiredSpell,
+  normalizeLoadout,
 } from './utils/rules';
 import { analyzeBuild } from './utils/analyzer';
 import {
@@ -36,25 +39,10 @@ interface ToastState {
 export function App() {
   const { spellById, bookById } = useMemo(() => createLookupMaps(spellsDb), []);
 
-  const filterValidBuildIds = (rawIds: string[]): string[] => {
-    const seen = new Set<string>();
-    const valid: string[] = [];
-    for (const id of rawIds) {
-      if (valid.length >= spellsDb.maxLoadoutSlots) break;
-      if (seen.has(id)) continue;
-      const s = spellById.get(id);
-      if (s && s.tier !== 'familiar') {
-        seen.add(id);
-        valid.push(id);
-      }
-    }
-    return valid;
-  };
-
   const [activeBookId, setActiveBookId] = useState<string>(spellsDb.books[0]?.id ?? 'arcane');
   const [loadoutIds, setLoadoutIds] = useState<string[]>(() => {
     const urlBuild = loadBuildFromUrl();
-    return filterValidBuildIds(urlBuild ?? loadDraftLoadout());
+    return normalizeLoadout(urlBuild ?? loadDraftLoadout(), spellById, spellsDb.maxLoadoutSlots);
   });
 
   const activeBook = bookById.get(activeBookId) ?? spellsDb.books[0];
@@ -82,7 +70,7 @@ export function App() {
     const onHashChange = () => {
       const urlBuild = loadBuildFromUrl();
       if (urlBuild) {
-        const valid = filterValidBuildIds(urlBuild);
+        const valid = normalizeLoadout(urlBuild, spellById, spellsDb.maxLoadoutSlots);
         setLoadoutIds(valid);
         setToast({ message: 'Loaded shared build from URL!' });
       }
@@ -122,6 +110,13 @@ export function App() {
   };
 
   const attemptRemoveSpell = (spellId: string) => {
+    if (isRequiredSpell(spellId)) {
+      showToast(
+        'Arcane Gate is required in Slot 1 of every Spellbook and cannot be removed.',
+        true
+      );
+      return;
+    }
     const spell = spellById.get(spellId);
     if (!spell) return;
     const dependents = getDependentEquippedSpells(spellId, loadoutIds, spellById);
@@ -197,17 +192,25 @@ export function App() {
   };
 
   const handleClearBook = (bookId: string) => {
-    setLoadoutIds((prev) => prev.filter((id) => spellById.get(id)?.bookId !== bookId));
+    setLoadoutIds((prev) =>
+      prev.filter((id) => id === REQUIRED_SPELL_ID || spellById.get(id)?.bookId !== bookId)
+    );
     const book = bookById.get(bookId);
-    if (book) showToast(`Removed all ${book.shortName} spells from your Spellbook.`);
+    if (book) {
+      showToast(
+        bookId === 'arcane'
+          ? 'Removed optional Arcane spells (Arcane Gate remains locked in Slot 1).'
+          : `Removed all ${book.shortName} spells from your Spellbook.`
+      );
+    }
   };
 
   const handleClearAll = () => {
-    setLoadoutIds([]);
+    setLoadoutIds(normalizeLoadout([], spellById, spellsDb.maxLoadoutSlots));
     if (window.location.hash.includes('build=')) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
-    showToast('Cleared all spells from your Spellbook.');
+    showToast('Cleared Spellbook (Arcane Gate remains locked in Slot 1).');
   };
 
   const handleConfirmCascadeRemove = () => {
@@ -232,7 +235,7 @@ export function App() {
   };
 
   const handleLoadBuild = (build: SavedBuild) => {
-    const validIds = filterValidBuildIds(build.spellIds);
+    const validIds = normalizeLoadout(build.spellIds, spellById, spellsDb.maxLoadoutSlots);
     setLoadoutIds(validIds);
     setSaveLoadOpen(false);
     showToast(`Loaded "${build.name}" (${validIds.length} spells).`);

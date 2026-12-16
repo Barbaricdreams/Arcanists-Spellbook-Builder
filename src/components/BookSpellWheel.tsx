@@ -5,6 +5,7 @@ import {
   getEquippableCountForBook,
   isLevel3Undercharged,
   isPrerequisiteMet,
+  isRequiredSpell,
 } from '../utils/rules';
 import {
   BookMedallion,
@@ -108,6 +109,7 @@ export const BookSpellWheel: React.FC<BookSpellWheelProps> = ({
             transform: `translate(${x}px, ${y}px)`,
           };
 
+          const isRequired = isRequiredSpell(spell.id);
           const isEquipped = loadoutIds.includes(spell.id);
           const isFamiliarOnly = spell.tier === 'familiar';
           const prereqMet = isPrerequisiteMet(spell, loadoutIds);
@@ -126,7 +128,8 @@ export const BookSpellWheel: React.FC<BookSpellWheelProps> = ({
           else if (spell.tier === 3) classes.push('is-tier3');
           else classes.push('is-available');
 
-          if (isEquipped) classes.push('is-equipped');
+          if (isRequired) classes.push('is-required');
+          else if (isEquipped) classes.push('is-equipped');
           if (undercharged) classes.push('is-warning');
           if (isPrereqHighlight) classes.push('is-prereq-highlight');
           if (isInspected) classes.push('is-inspected');
@@ -138,7 +141,11 @@ export const BookSpellWheel: React.FC<BookSpellWheelProps> = ({
                 className={classes.join(' ')}
                 aria-disabled={isLocked || isFamiliarOnly}
                 aria-label={`${spell.name} (${
-                  spell.tier === 'familiar' ? 'Familiar' : `Level ${spell.tier}`
+                  isRequired
+                    ? 'Required in Slot 1'
+                    : spell.tier === 'familiar'
+                      ? 'Familiar'
+                      : `Level ${spell.tier}`
                 })`}
                 onMouseEnter={() => {
                   onHoverSpell(spell);
@@ -159,11 +166,13 @@ export const BookSpellWheel: React.FC<BookSpellWheelProps> = ({
               >
                 <SpellSigilIcon spell={spell} accentColor={book.accentColor} size={35} />
 
-                {(spell.tier === 3 || spell.tier === 'familiar') && (
-                  <span className="ring-slot-tier-pill">
-                    {spell.tier === 'familiar'
-                      ? `F${spell.familiarLevelRequired ?? 1}`
-                      : 'III'}
+                {(isRequired || spell.tier === 3 || spell.tier === 'familiar') && (
+                  <span className={`ring-slot-tier-pill ${isRequired ? 'req' : ''}`}>
+                    {isRequired
+                      ? 'REQ'
+                      : spell.tier === 'familiar'
+                        ? `F${spell.familiarLevelRequired ?? 1}`
+                        : 'III'}
                   </span>
                 )}
 
@@ -213,11 +222,13 @@ export const BookSpellWheel: React.FC<BookSpellWheelProps> = ({
                 >
                   {isLocked && prereqName
                     ? `🔒 Requires ${prereqName} (Lv 1)`
-                    : isFamiliarOnly
-                      ? 'Earned in-match via Familiar'
-                      : isEquipped
-                        ? 'Click to remove from Spellbook'
-                        : 'Click to add to Spellbook'}
+                    : isRequired
+                      ? 'Required in Slot 1 (cannot be removed)'
+                      : isFamiliarOnly
+                        ? 'Earned in-match via Familiar'
+                        : isEquipped
+                          ? 'Click to remove from Spellbook'
+                          : 'Click to add to Spellbook'}
                 </div>
               </div>
             </div>
@@ -252,7 +263,7 @@ export const BookSpellWheel: React.FC<BookSpellWheelProps> = ({
           <Plus size={13} />
           Equip {book.shortName} ({equippedInBook}/{equippableSpells.length})
         </button>
-        {equippedInBook > 0 && (
+        {(book.id === 'arcane' ? equippedInBook > 1 : equippedInBook > 0) && (
           <button
             type="button"
             className="game-btn game-btn-sm game-btn-danger"

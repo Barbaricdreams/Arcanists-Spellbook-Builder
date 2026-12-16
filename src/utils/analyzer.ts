@@ -264,8 +264,9 @@ export function analyzeBuild(loadoutIds: string[], db: SpellsDatabase): BuildAna
   }
 
   // Compute overall score (0-100)
+  const isStarterOnly = totalSpells === 0 || (totalSpells === 1 && equippedIds.has('arcane-gate'));
   let score = 0;
-  if (totalSpells > 0) {
+  if (!isStarterOnly) {
     const slotProgress = (totalSpells / maxSlots) * 20; // up to 20 pts
     const roleScore =
       (roles.offense.percent * 0.30 +
@@ -296,12 +297,12 @@ export function analyzeBuild(loadoutIds: string[], db: SpellsDatabase): BuildAna
   // Actionable Tips (always aim for 3–5 relevant tips)
   const tips: AnalyzerTip[] = [];
 
-  if (totalSpells === 0) {
+  if (isStarterOnly) {
     tips.push({
       id: 'empty-start',
       severity: 'tip',
-      title: 'Start Building Your 16-Spell Grimoire',
-      message: 'Pick a primary book (12 spells) for its Familiar, then fill the remaining 4 slots with Arcane utility like Arcane Gate or Shielding.',
+      title: 'Arcane Gate Locked in Slot 1 (15 Slots Open)',
+      message: 'Every Spellbook begins with Arcane Gate in Slot 1. Pick a primary book (12 spells) to unlock its Familiar, plus 3 more utility or hybrid spells.',
     });
     tips.push({
       id: 'rule-prereq',
@@ -310,10 +311,10 @@ export function analyzeBuild(loadoutIds: string[], db: SpellsDatabase): BuildAna
       message: 'Every Level 2 spell requires its matching Level 1 spell in your loadout. Level 3 spells need 4+ lower-tier spells from the same book to cast reliably.',
     });
     tips.push({
-      id: 'rule-mobility',
+      id: 'rule-presets',
       severity: 'tip',
-      title: 'Always Pack Mobility',
-      message: 'Consider Arcane Gate, Summon Pegasus, or Summon Pixies early so you are never trapped in craters or threatened by rising water.',
+      title: 'Explore 20 Playstyle Presets',
+      message: 'Click LOAD at the top right to inspect Meta, Burst, Control, Minion, and Hybrid builds while learning Spellbook synergies.',
     });
   } else {
     // 1. Unreachable Level 3 warnings
@@ -374,6 +375,13 @@ export function analyzeBuild(loadoutIds: string[], db: SpellsDatabase): BuildAna
         severity: 'warning',
         title: 'Missing Mobility',
         message: 'Your loadout has no teleport or flight spells. Consider adding Arcane Gate, Summon Pegasus, or Summon Pixies to escape pits and water traps.',
+      });
+    } else if (totalSpells >= 10 && roles.mobility.count === 1) {
+      tips.push({
+        id: 'single-mobility',
+        severity: 'tip',
+        title: 'Only Arcane Gate Mobility',
+        message: 'Once your 3 Arcane Gate charges run out, you have no backup flight or teleport. Consider Pegasus, Pixies, Glide, or Arcane Portal.',
       });
     } else if (!hasGateTeleport && !hasFlight) {
       tips.push({
@@ -489,7 +497,7 @@ export function analyzeBuild(loadoutIds: string[], db: SpellsDatabase): BuildAna
     totalSpells,
     maxSlots,
     overallScore: score,
-    grade: gradeFromScore(score, totalSpells),
+    grade: gradeFromScore(score, isStarterOnly ? 0 : totalSpells),
     roles,
     bookBreakdown,
     primaryBook,

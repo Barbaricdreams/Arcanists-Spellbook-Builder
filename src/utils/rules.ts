@@ -1,5 +1,37 @@
 import type { Spell, Spellbook, SpellsDatabase } from '../types/spells';
 
+export const REQUIRED_SPELL_ID = 'arcane-gate';
+
+export function isRequiredSpell(spellId: string): boolean {
+  return spellId === REQUIRED_SPELL_ID;
+}
+
+export function normalizeLoadout(
+  rawIds: string[],
+  spellById: Map<string, Spell>,
+  maxSlots = 16
+): string[] {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+
+  if (spellById.has(REQUIRED_SPELL_ID)) {
+    seen.add(REQUIRED_SPELL_ID);
+    normalized.push(REQUIRED_SPELL_ID);
+  }
+
+  for (const id of rawIds) {
+    if (normalized.length >= maxSlots) break;
+    if (seen.has(id)) continue;
+    const s = spellById.get(id);
+    if (s && s.tier !== 'familiar') {
+      seen.add(id);
+      normalized.push(id);
+    }
+  }
+
+  return normalized;
+}
+
 export interface SpellLookupMaps {
   spellById: Map<string, Spell>;
   bookById: Map<string, Spellbook>;

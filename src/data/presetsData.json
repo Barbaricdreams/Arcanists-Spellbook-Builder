@@ -11,6 +11,7 @@
     "summary": "Classic high-damage Flame core backed by Harpy Familiar (+50% Flame damage at Lv 5) and Arcane utility for escape and tower cover.",
     "keyCombo": "Harpy Lv 5 + Napalm / Rain of Arrows + Summon Flame Dragon",
     "spellIds": [
+      "arcane-gate",
       "fire-ball",
       "lava-bomb",
       "flame-shield",
@@ -23,7 +24,6 @@
       "rain-of-arrows",
       "volcano",
       "summon-flame-dragon",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-flash",
       "arcane-tower"
@@ -41,6 +41,7 @@
     "summary": "Stall-and-outlast Light build with stacking shields, Castle healing, Pegasus + Paladin cavalry, and double damage vs Undead.",
     "keyCombo": "Cherub Shield + Castle of Light + Pegasus/Paladin Sunder",
     "spellIds": [
+      "arcane-gate",
       "protection-shield",
       "shining-bolt",
       "sphere-of-healing",
@@ -53,7 +54,6 @@
       "summon-pixies",
       "invulnerability-shield",
       "shining-power",
-      "arcane-gate",
       "arcane-portal",
       "arcane-flash",
       "arcane-zero-shield"
@@ -71,6 +71,7 @@
     "summary": "Quake-immune Clock Tower fortress paired with Recall positioning, Static Shield interception, and Redo turn resets.",
     "keyCombo": "Timepiece Extra Time + Clock Tower + Recall Device + Redo",
     "spellIds": [
+      "arcane-gate",
       "static-ball",
       "mechanical-arrow",
       "recall-device",
@@ -83,7 +84,6 @@
       "clockwork-bomb",
       "redo",
       "steam-dragon",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-flash",
       "arcane-zero-shield"
@@ -101,6 +101,7 @@
     "summary": "Lichdom sustain engine with Soul Jar resurrection anchor, Aura of Decay healing, and 4 Arcane spells (100% Lich-legal).",
     "keyCombo": "Soul Jar + Lichdom + Aura of Decay + Dark Defences",
     "spellIds": [
+      "arcane-gate",
       "drain-bolt",
       "aura-of-decay",
       "den-of-darkness",
@@ -113,7 +114,6 @@
       "curse-of-death",
       "swallowing-pit",
       "lichdom",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-energiser",
       "arcane-flash"
@@ -131,11 +131,11 @@
     "summary": "Unlocks Unstable Portal Familiar with full 12 Arcane spells plus Flame defensive/burst splash for massive Imp Detonation turns.",
     "keyCombo": "Arcane Energiser + Summon Imps + Imp Destruction",
     "spellIds": [
+      "arcane-gate",
       "arcane-arrow",
       "arcane-bomb",
       "arcane-tower",
       "arcane-energiser",
-      "arcane-gate",
       "arcane-portal",
       "summon-imps",
       "imp-destruction",
@@ -161,6 +161,7 @@
     "summary": "High-arc lightning bursts, aerial Flight, Conductor Rod amplifying shocks, and Storm Dragon dominance.",
     "keyCombo": "Storm Cloud + Conductor Rod + Chain Lightning + Storm",
     "spellIds": [
+      "arcane-gate",
       "thunder-shock",
       "wind-shield",
       "shock-bomb",
@@ -173,7 +174,6 @@
       "flight",
       "storm",
       "summon-storm-dragon",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-flash",
       "arcane-tower"
@@ -191,6 +191,7 @@
     "summary": "High-risk HP-sacrifice aggression backed by Lifeless Familiar, Dark Totem revival, and Blood Bath lifesteal.",
     "keyCombo": "Blood Lust + Barrage of Bones + Summon Vampire + Blood Bath",
     "spellIds": [
+      "arcane-gate",
       "blood-lust",
       "summon-dark-totem",
       "summon-hemogoblin",
@@ -203,7 +204,6 @@
       "blood-clot",
       "summon-vampire",
       "infection",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-flash",
       "protection-shield"
@@ -221,6 +221,7 @@
     "summary": "Anti-tower demolition and Pet Rock flat damage mitigation (-5/hit at Lv 5), capped with Fissure water drops and Meteor.",
     "keyCombo": "Pet Rock -5 DR + Fortress + Quake + Fissure / Meteor",
     "spellIds": [
+      "arcane-gate",
       "pebble-shot",
       "quake",
       "mud-ball",
@@ -233,7 +234,6 @@
       "summon-gargoyle",
       "meteor",
       "fissure",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-flash",
       "protection-shield"
@@ -251,6 +251,7 @@
     "summary": "Weaponizes knockback, Deluge water hazards, and Seahorse wave pressure to dunk opponents straight into the sea.",
     "keyCombo": "Maelstrom + Water Ball + Ocean's Fury + Summon Water Lord",
     "spellIds": [
+      "arcane-gate",
       "water-ball",
       "summon-water-trolls",
       "deluge",
@@ -263,7 +264,6 @@
       "rain-of-clams",
       "oceans-fury",
       "summon-water-lord",
-      "arcane-gate",
       "arcane-flash",
       "arcane-arrow",
       "arcane-tower"
@@ -281,6 +281,7 @@
     "summary": "Freezes foes in place, fortifies inside Ice Castle, and finishes frozen targets with Comet and Frost Dragon.",
     "keyCombo": "Snow Ball / Blizzard Freeze + Ice Castle + Comet",
     "spellIds": [
+      "arcane-gate",
       "ice-ball",
       "frost-shards",
       "snow-ball",
@@ -293,7 +294,6 @@
       "summon-frost-giant",
       "comet",
       "summon-frost-dragon",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-flash",
       "arcane-zero-shield"
@@ -311,6 +311,7 @@
     "summary": "Controls map geometry with Wormhole, Abduction displacement, Gravitation Familiar, and Black Hole pull.",
     "keyCombo": "Wormhole + Abduction + Gravity Pulse + Black Hole",
     "spellIds": [
+      "arcane-gate",
       "collision-course",
       "gravity-pulse",
       "wormhole",
@@ -323,7 +324,6 @@
       "cosmic-horror",
       "black-hole",
       "supernova",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-flash",
       "arcane-tower"
@@ -341,6 +341,7 @@
     "summary": "Controls terrain with Sandbags, Pyramid monoliths, Burning Sands, and the mighty Sphinx summon.",
     "keyCombo": "Monolith + Pyramid + Sands of Time + Summon Sphinx",
     "spellIds": [
+      "arcane-gate",
       "pocket-sand",
       "monolith",
       "summon-wyrm",
@@ -353,7 +354,6 @@
       "burning-sands",
       "sandstorm",
       "summon-sphinx",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-flash",
       "arcane-zero-shield"
@@ -371,6 +371,7 @@
     "summary": "Floods the arena with Man-Traps and Elves, roots enemies with Entangle, and shields behind Vine Bridges and Sanctuary.",
     "keyCombo": "Fungus + Summon Elves + Flurry + Nature's Wrath",
     "spellIds": [
+      "arcane-gate",
       "thorn-ball",
       "vine-whip",
       "entangle",
@@ -383,7 +384,6 @@
       "flurry",
       "natures-wrath",
       "vine-bloom",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-flash",
       "arcane-tower"
@@ -401,6 +401,7 @@
     "summary": "Close-quarters Druidism brawler summoning Boars, Tigers, and Wisps with Raven Familiar upgrades and Bear Form.",
     "keyCombo": "Raven + Summon Tiger + Faerie Jump + Bear Form",
     "spellIds": [
+      "arcane-gate",
       "healing-spores",
       "enchanted-axes",
       "verdant-javelin",
@@ -413,7 +414,6 @@
       "summon-tiger",
       "grove-renewal",
       "bear-form",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-flash",
       "protection-shield"
@@ -431,6 +431,7 @@
     "summary": "Tranquility Familiar healing engine with Life Dew, Tree House sanctuary, Dryad summoning, and The Four Seasons.",
     "keyCombo": "Tranquility + Tree House + Life Dew + Summon Dryad",
     "spellIds": [
+      "arcane-gate",
       "summon-monarchs",
       "life-dew",
       "morning-sun",
@@ -443,7 +444,6 @@
       "tree-house",
       "summon-dryad",
       "the-four-seasons",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-flash",
       "arcane-zero-shield"
@@ -461,6 +461,7 @@
     "summary": "Outmaneuvers opponents with The Ol' Swaparoo, Glide, Floating Castle, Phantom pressure, and Duplication clones.",
     "keyCombo": "The Ol' Swaparoo + Floating Castle + Duplication",
     "spellIds": [
+      "arcane-gate",
       "vortex",
       "whisper-bomb",
       "the-ol-swaparoo",
@@ -473,7 +474,6 @@
       "summon-phantom",
       "apparition",
       "duplication",
-      "arcane-gate",
       "arcane-portal",
       "arcane-flash",
       "arcane-arrow"
@@ -491,6 +491,7 @@
     "summary": "Combines Pegasus flight mounts with both Paladins and Dark Knights, backed by Storm mobility and Arcane utility.",
     "keyCombo": "Summon Pegasus + Summon Paladin + Summon Dark Knight",
     "spellIds": [
+      "arcane-gate",
       "protection-shield",
       "shining-bolt",
       "sphere-of-healing",
@@ -504,7 +505,6 @@
       "wind-shield",
       "summon-storm-spirit",
       "flight",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-flash"
     ]
@@ -521,6 +521,7 @@
     "summary": "Blends Seas water knockback with Frost freeze traps and Stone Quake/Fissure drops for lethal multi-element ring-outs.",
     "keyCombo": "Maelstrom + Blizzard Freeze + Quake + Fissure",
     "spellIds": [
+      "arcane-gate",
       "water-ball",
       "deluge",
       "brine-bolt",
@@ -535,8 +536,7 @@
       "quake",
       "rock-slab",
       "fortress",
-      "fissure",
-      "arcane-gate"
+      "fissure"
     ]
   },
   {
@@ -551,6 +551,7 @@
     "summary": "Places Napalm hazards or mud pits, swaps places with the enemy via The Ol' Swaparoo, and escapes with Arcane Gate.",
     "keyCombo": "Napalm / Mud Ball + The Ol' Swaparoo + Arcane Gate",
     "spellIds": [
+      "arcane-gate",
       "vortex",
       "whisper-bomb",
       "the-ol-swaparoo",
@@ -564,7 +565,6 @@
       "mud-ball",
       "rock-slab",
       "fortress",
-      "arcane-gate",
       "arcane-portal",
       "arcane-flash"
     ]
@@ -581,6 +581,7 @@
     "summary": "Turns your wizard into Santa with Ho! Ho! Ho! Familiar, random Present spells, Thanksgiving heals, and Firework bursts.",
     "keyCombo": "Presents + Santa's Magic + Thanksgiving Dinner + Firework Show",
     "spellIds": [
+      "arcane-gate",
       "stocking-stuffer",
       "new-years-rocket",
       "christmas-tree",
@@ -593,7 +594,6 @@
       "thanksgiving-dinner",
       "snow-globe",
       "firework-show",
-      "arcane-gate",
       "arcane-arrow",
       "arcane-flash",
       "arcane-tower"
