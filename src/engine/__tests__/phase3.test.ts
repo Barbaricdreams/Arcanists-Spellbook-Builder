@@ -14,6 +14,7 @@ const { spellById, bookById } = createLookupMaps(spellsDb);
 function makeSettings(overrides: Partial<MatchSettings> = {}): MatchSettings {
   return {
     ...DEFAULT_MATCH_SETTINGS,
+    shufflePlayers: false,
     seed: 246810,
     mapStyle: 'grassy-hills',
     armageddon: 'none',
@@ -131,6 +132,8 @@ describe('Phase 3: Minions, Mounts, Laddering & Authentic Towers', () => {
     w.y = 260;
     eng.terrain.addTerrainRect(500, 274, 300, 14, '#695730');
 
+    // Isolate the population limit from the familiar unlock requirement.
+    w.familiarSpells.push('little-devil');
     // Spawn 3 Imps + 2 Little Devils = 5/5 cap
     expect(eng.castSpell(w.id, 'summon-imps', 0, 50, w.x, w.y)).toBe(true);
     stepFrames(eng, 30);
@@ -292,11 +295,11 @@ describe('Phase 3: Minions, Mounts, Laddering & Authentic Towers', () => {
     stepFrames(eng, 30);
     eng.castSpell(w2.id, 'summon-cyclops', 0, 50, w2.x, w2.y);
     stepFrames(eng, 30);
-    eng.castSpell(w1.id, 'summon-imps', 0, 50, w1.x, w1.y);
+    eng.castSpell(w1.id, 'summon-snowman', 0, 50, w1.x, w1.y);
     stepFrames(eng, 30);
     eng.endTurn();
     stepFrames(eng, 30);
-    eng.castSpell(w1.id, 'summon-snowman', 0, 50, w1.x, w1.y);
+    eng.castSpell(w1.id, 'summon-imps', 0, 50, w1.x, w1.y);
 
     const elf = eng.minions.find((m) => m.spellId === 'summon-elves')!;
     const imp = eng.minions.find((m) => m.spellId === 'summon-imps')!;
@@ -380,26 +383,30 @@ describe('Phase 3: Minions, Mounts, Laddering & Authentic Towers', () => {
     expect(arcTower.alive).toBe(false);
     expect(w1.hp).toBe(w1HpBefore);
 
-    // 5. Stone/Pebble 2x damage vs Towers & Ice Castle heals on Frost
+    // 5. Stone/Pebble 2x damage vs Towers & Ice Castle heals on Frost (75 HP base)
     stepFrames(eng, 30);
     expect(eng.castSpell(w2.id, 'ice-castle', 0, 50, w2.x, w2.y)).toBe(true);
     const iceTower = eng.towers.find((t) => t.spellId === 'ice-castle')!;
-    expect(iceTower.hp).toBe(100);
+    expect(iceTower.hp).toBe(75);
     eng.applyExplosion(iceTower.x, iceTower.y, 35, 30, 0, w1.id, 'stone', false);
-    expect(iceTower.hp).toBe(40); // 30 * 2 = 60 dmg!
+    expect(iceTower.hp).toBe(15); // 30 * 2 = 60 dmg -> 75 - 60 = 15!
     eng.applyExplosion(iceTower.x, iceTower.y, 35, 25, 0, w2.id, 'frost', false);
-    expect(iceTower.hp).toBe(65);
+    expect(iceTower.hp).toBe(40);
 
-    // 6. Any jump exits Tower cleanly
+    // 6. Authentic Tower Immobility: walking only flips facing, and jumping does NOT exit Ice Castle
     stepFrames(eng, 30);
     eng.endTurn();
     stepFrames(eng, 30);
     expect(eng.getActiveWizard()!.id).toBe(w2.id);
+    const xBeforeLock = w2.x;
     const yBeforeJump = w2.y;
+    eng.moveSelectedUnit(1, 'none');
+    expect(w2.x).toBe(xBeforeLock);
     eng.moveSelectedUnit(0, 'high');
-    expect(w2.y).toBeLessThan(yBeforeJump - 20);
+    expect(w2.y).toBe(yBeforeJump);
 
     // 7. Clock Tower rolls horizontally and is immune to Quake
+    iceTower.alive = false;
     eng.endTurn();
     stepFrames(eng, 30);
     eng.endTurn();
@@ -419,8 +426,8 @@ describe('Phase 3: Minions, Mounts, Laddering & Authentic Towers', () => {
     expect(w2.x).toBeGreaterThan(clockXBefore);
 
     // 8. Floating Castle floats upward and lifts sheltered wizard
-    eng.moveSelectedUnit(0, 'high'); // exit clock tower
-    stepFrames(eng, 20);
+    clockTwr.alive = false;
+    stepFrames(eng, 10);
     w2.x = 850;
     w2.y = 260;
     expect(eng.castSpell(w2.id, 'floating-castle', 0, 50, w2.x, w2.y)).toBe(true);

@@ -27,14 +27,31 @@ export interface MapRect {
   h: number;
 }
 
+export interface MapPoint {
+  x: number;
+  y: number;
+}
+
 export interface MapLandmark {
-  kind: 'tree' | 'tombstone' | 'crystal' | 'pillar' | 'coral' | 'arch' | 'spire';
+  kind:
+    | 'tree'
+    | 'palm'
+    | 'pine'
+    | 'tombstone'
+    | 'fence'
+    | 'boulder'
+    | 'crystal'
+    | 'pillar'
+    | 'coral'
+    | 'arch'
+    | 'spire';
   x: number;
   y: number;
   h: number;
 }
 
 export interface MapGeometrySpec {
+  polys: MapPoint[][];
   blobs: MapBlob[];
   rects: MapRect[];
   carves: MapBlob[];
@@ -131,11 +148,11 @@ export const MAP_PALETTES: Record<MapStyleId, MapPalette> = {
     scorchColor: '#302718',
   },
   'arcane-crystals': {
-    skyTop: '#120822',
-    skyBottom: '#35165c',
-    fillMain: '#474252',
-    fillDark: '#2e2a38',
-    crustColor: '#9333ea',
+    skyTop: '#090f2b',
+    skyBottom: '#784d9b',
+    fillMain: '#3a365f',
+    fillDark: '#191531',
+    crustColor: '#a367f5',
     outlineColor: '#120a1f',
     liquidTop: '#7e22ce',
     liquidDeep: '#3b0764',
@@ -299,241 +316,367 @@ export function getMapBaseDimensions(
   };
 }
 
+function sampleHeightfieldPoly(
+  x0: number,
+  x1: number,
+  steps: number,
+  bottomY: number,
+  heightAt: (t: number, x: number) => number,
+  cliffDrop = 36
+): MapPoint[] {
+  const pts: MapPoint[] = [];
+  pts.push({ x: x0, y: bottomY });
+  pts.push({ x: Math.max(x0, x0 - 10), y: heightAt(0, x0) + cliffDrop });
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const x = x0 + (x1 - x0) * t;
+    pts.push({ x: Math.round(x), y: Math.round(heightAt(t, x)) });
+  }
+  pts.push({ x: Math.min(x1 + 10, x1 + 6), y: heightAt(1, x1) + cliffDrop });
+  pts.push({ x: x1, y: bottomY });
+  return pts;
+}
+
+function buildFloatingIslandPoly(
+  cx: number,
+  topY: number,
+  halfW: number,
+  depth: number,
+  rng: () => number
+): MapPoint[] {
+  const pts: MapPoint[] = [];
+  const topSteps = 10;
+  for (let i = 0; i <= topSteps; i++) {
+    const t = i / topSteps;
+    const x = cx - halfW + t * halfW * 2;
+    const dome = Math.sin(t * Math.PI) * 14 + randRange(rng, -3, 3);
+    pts.push({ x: Math.round(x), y: Math.round(topY - dome) });
+  }
+  // Tapered rocky crag underside
+  pts.push({ x: Math.round(cx + halfW * 0.72), y: Math.round(topY + depth * 0.48) });
+  pts.push({ x: Math.round(cx + halfW * 0.28), y: Math.round(topY + depth * 0.88) });
+  pts.push({ x: Math.round(cx + randRange(rng, -12, 12)), y: Math.round(topY + depth) });
+  pts.push({ x: Math.round(cx - halfW * 0.32), y: Math.round(topY + depth * 0.84) });
+  pts.push({ x: Math.round(cx - halfW * 0.74), y: Math.round(topY + depth * 0.46) });
+  return pts;
+}
+
 export function generateMapGeometry(
   mapStyle: MapStyleId,
   width: number,
   height: number,
   rng: () => number
 ): MapGeometrySpec {
+  const polys: MapPoint[][] = [];
   const blobs: MapBlob[] = [];
   const rects: MapRect[] = [];
   const carves: MapBlob[] = [];
   const landmarks: MapLandmark[] = [];
+  const bottomY = height + 40;
 
   if (mapStyle === 'arcane-crystals') {
-    // 2x wide, 0.5x tall: flat crystalline ridges spanning left-center-right
-    const spires = 7;
-    for (let i = 0; i < spires; i++) {
-      const cx = width * (0.08 + (i / (spires - 1)) * 0.84);
-      const cy = height * (i % 2 === 0 ? 0.58 : 0.68) + randRange(rng, -18, 18);
-      blobs.push({ x: cx, y: cy, rx: randRange(rng, 130, 190), ry: randRange(rng, 52, 78) });
-      blobs.push({ x: cx, y: height * 0.84, rx: randRange(rng, 140, 210), ry: 72 });
-      landmarks.push({ kind: 'crystal', x: cx, y: cy - 50, h: 34 });
+    // 2x wide, 0.5x tall: faceted amethyst crystal plateaus & bridged shelves
+    const plateauCount = 6;
+    const centers: Array<{ x: number; y: number; w: number }> = [];
+    for (let i = 0; i < plateauCount; i++) {
+      const cx = width * (0.08 + (i / (plateauCount - 1)) * 0.84);
+      const topY = height * (i % 2 === 0 ? 0.48 : 0.6) + randRange(rng, -16, 16);
+      const hw = randRange(rng, 118, 165);
+      polys.push([
+        { x: cx - hw, y: topY + 18 },
+        { x: cx - hw * 0.72, y: topY },
+        { x: cx - hw * 0.15, y: topY - 12 },
+        { x: cx + hw * 0.45, y: topY - 4 },
+        { x: cx + hw * 0.88, y: topY + 8 },
+        { x: cx + hw, y: bottomY },
+        { x: cx - hw, y: bottomY },
+      ]);
+      centers.push({ x: cx, y: topY, w: hw });
+      landmarks.push({ kind: 'crystal', x: cx - 18, y: topY, h: 36 });
+      landmarks.push({ kind: 'crystal', x: cx + 28, y: topY, h: 24 });
     }
-    // Connecting flat faceted bridges
-    rects.push({ x: width * 0.5, y: height * 0.61, w: width * 0.72, h: 26 });
+    for (let i = 0; i < centers.length - 1; i++) {
+      const a = centers[i];
+      const b = centers[i + 1];
+      rects.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + 12, w: Math.abs(b.x - a.x) * 0.52, h: 22 });
+    }
     for (let i = 0; i < 6; i++) {
       carves.push({
         x: width * randRange(rng, 0.14, 0.86),
-        y: height * randRange(rng, 0.7, 0.84),
-        rx: randRange(rng, 34, 62),
-        ry: randRange(rng, 18, 28),
+        y: height * randRange(rng, 0.72, 0.86),
+        rx: randRange(rng, 32, 54),
+        ry: randRange(rng, 16, 26),
       });
     }
   } else if (mapStyle === 'dark-fortress') {
-    // Tallest & narrowest vertical citadel with stacked tiers & gothic battlements
-    rects.push({ x: width * 0.5, y: height * 0.86, w: width * 0.64, h: 90 });
-    rects.push({ x: width * 0.24, y: height * 0.66, w: 190, h: 36 });
-    rects.push({ x: width * 0.76, y: height * 0.66, w: 190, h: 36 });
-    rects.push({ x: width * 0.5, y: height * 0.52, w: width * 0.48, h: 34 });
-    rects.push({ x: width * 0.22, y: height * 0.36, w: 165, h: 32 });
-    rects.push({ x: width * 0.78, y: height * 0.36, w: 165, h: 32 });
-    rects.push({ x: width * 0.5, y: height * 0.22, w: 220, h: 30 });
-    // Citadel pillars
+    // Tall narrow gothic fortress with stepped masonry battlements & vaulted wings
+    rects.push({ x: width * 0.5, y: height * 0.86, w: width * 0.72, h: 88 });
+    rects.push({ x: width * 0.24, y: height * 0.67, w: 205, h: 36 });
+    rects.push({ x: width * 0.76, y: height * 0.67, w: 205, h: 36 });
+    rects.push({ x: width * 0.5, y: height * 0.52, w: width * 0.54, h: 34 });
+    rects.push({ x: width * 0.22, y: height * 0.36, w: 175, h: 32 });
+    rects.push({ x: width * 0.78, y: height * 0.36, w: 175, h: 32 });
+    rects.push({ x: width * 0.5, y: height * 0.22, w: 240, h: 30 });
     rects.push({ x: width * 0.32, y: height * 0.56, w: 46, h: height * 0.42 });
     rects.push({ x: width * 0.68, y: height * 0.56, w: 46, h: height * 0.42 });
-    // Outer island bases near waterline for Turn-0 FTT spawn safety
-    blobs.push({ x: width * 0.26, y: height * 0.88, rx: 140, ry: 70 });
-    blobs.push({ x: width * 0.74, y: height * 0.88, rx: 140, ry: 70 });
-    landmarks.push({ kind: 'spire', x: width * 0.5, y: height * 0.2, h: 48 });
+    polys.push(buildFloatingIslandPoly(width * 0.26, height * 0.83, 145, 95, rng));
+    polys.push(buildFloatingIslandPoly(width * 0.74, height * 0.83, 145, 95, rng));
+    landmarks.push({ kind: 'spire', x: width * 0.5, y: height * 0.2, h: 52 });
+    landmarks.push({ kind: 'spire', x: width * 0.22, y: height * 0.34, h: 36 });
+    landmarks.push({ kind: 'spire', x: width * 0.78, y: height * 0.34, h: 36 });
   } else if (mapStyle === 'goblin-caves') {
-    // Enclosed subterranean cavern roof across entire top + stalactite/stalagmite pillars
-    rects.push({ x: width * 0.5, y: 58, w: width * 0.94, h: 72 });
-    for (let i = 0; i < 12; i++) {
-      const rx = width * (0.06 + (i / 11) * 0.88);
-      blobs.push({ x: rx, y: 82 + randRange(rng, -12, 22), rx: randRange(rng, 85, 130), ry: randRange(rng, 34, 52) });
-      // Floor hills
-      blobs.push({
-        x: rx,
-        y: height * (0.64 + Math.sin(i * 0.9) * 0.09),
-        rx: randRange(rng, 95, 145),
-        ry: randRange(rng, 90, 140),
-      });
+    // Continuous subterranean jagged roof + continuous sculpted cavern floor + stout rock columns
+    const roofPts: MapPoint[] = [{ x: width * 0.02, y: -10 }];
+    for (let i = 0; i <= 26; i++) {
+      const t = i / 26;
+      const x = width * (0.02 + t * 0.96);
+      const stalactite = i % 2 === 0 ? randRange(rng, 68, 108) : randRange(rng, 44, 72);
+      roofPts.push({ x: Math.round(x), y: Math.round(stalactite) });
     }
-    // Central support pillars
-    rects.push({ x: width * 0.32, y: height * 0.46, w: 58, h: height * 0.36 });
-    rects.push({ x: width * 0.68, y: height * 0.46, w: 58, h: height * 0.36 });
+    roofPts.push({ x: width * 0.98, y: -10 });
+    polys.push(roofPts);
+
+    const p1 = randRange(rng, 0.5, 2.2);
+    polys.push(
+      sampleHeightfieldPoly(
+        width * 0.04,
+        width * 0.96,
+        36,
+        bottomY,
+        (t) => height * (0.64 + Math.sin(t * Math.PI * 3.1 + p1) * 0.09) + Math.cos(t * 24) * 10
+      )
+    );
+    rects.push({ x: width * 0.31, y: height * 0.44, w: 54, h: height * 0.44 });
+    rects.push({ x: width * 0.69, y: height * 0.44, w: 54, h: height * 0.44 });
     for (let i = 0; i < 6; i++) {
       carves.push({
         x: width * randRange(rng, 0.14, 0.86),
-        y: height * randRange(rng, 0.56, 0.76),
-        rx: randRange(rng, 36, 62),
-        ry: randRange(rng, 22, 38),
+        y: height * randRange(rng, 0.68, 0.82),
+        rx: randRange(rng, 36, 58),
+        ry: randRange(rng, 22, 34),
       });
     }
   } else if (mapStyle === 'elven-isles' || mapStyle === 'sky-castles') {
     const islandCount = 6;
     const prevCenters: Array<{ x: number; y: number }> = [];
     for (let i = 0; i < islandCount; i++) {
-      const cx = width * (0.12 + (i / (islandCount - 1)) * 0.76) + randRange(rng, -26, 26);
-      const cy = height * randRange(rng, 0.36, 0.66);
-      const rx = randRange(rng, 86, 128);
-      const ry = randRange(rng, 44, 68);
-      blobs.push({ x: cx, y: cy, rx, ry });
-      blobs.push({ x: cx - rx * 0.42, y: cy + 12, rx: rx * 0.62, ry: ry * 0.72 });
-      blobs.push({ x: cx + rx * 0.42, y: cy + 12, rx: rx * 0.62, ry: ry * 0.72 });
+      const cx = width * (0.11 + (i / (islandCount - 1)) * 0.78) + randRange(rng, -22, 22);
+      const cy = height * randRange(rng, 0.36, 0.64);
+      const halfW = randRange(rng, 92, 134);
+      const depth = randRange(rng, 72, 108);
+      polys.push(buildFloatingIslandPoly(cx, cy, halfW, depth, rng));
       if (mapStyle === 'elven-isles') {
-        landmarks.push({ kind: 'tree', x: cx, y: cy - ry, h: 42 });
+        landmarks.push({ kind: 'tree', x: cx - 16, y: cy, h: 48 });
       } else {
-        landmarks.push({ kind: 'pillar', x: cx, y: cy - ry, h: 36 });
+        landmarks.push({ kind: 'pillar', x: cx - 22, y: cy, h: 38 });
+        landmarks.push({ kind: 'spire', x: cx + 24, y: cy, h: 42 });
       }
       if (prevCenters.length > 0 && mapStyle === 'elven-isles') {
         const prev = prevCenters[prevCenters.length - 1];
-        const midX = (prev.x + cx) / 2;
-        const midY = (prev.y + cy) / 2;
-        rects.push({ x: midX, y: midY, w: Math.abs(cx - prev.x) * 0.62, h: 16 });
+        rects.push({
+          x: (prev.x + cx) / 2,
+          y: (prev.y + cy) / 2 + 2,
+          w: Math.abs(cx - prev.x) * 0.56,
+          h: 15,
+        });
       }
       prevCenters.push({ x: cx, y: cy });
     }
   } else if (mapStyle === 'giants-mountains' || mapStyle === 'volcano' || mapStyle === 'snowy-peaks') {
-    // Steep jagged peaks rising high on flanks + central volcanic ridge
-    const peaks = 11;
-    for (let i = 0; i < peaks; i++) {
-      const px = width * (0.07 + (i / (peaks - 1)) * 0.86);
-      const distFromMid = Math.abs(i - (peaks - 1) / 2) / ((peaks - 1) / 2);
-      const peakLift = distFromMid > 0.28 ? -0.18 : 0.08;
-      const py = height * (0.54 + peakLift) + randRange(rng, -38, 32);
-      blobs.push({ x: px, y: py, rx: randRange(rng, 78, 125), ry: randRange(rng, 115, 178) });
-      blobs.push({ x: px, y: height * 0.83, rx: randRange(rng, 95, 150), ry: 110 });
+    const p1 = randRange(rng, 0, Math.PI);
+    const isVolcano = mapStyle === 'giants-mountains' || mapStyle === 'volcano';
+    polys.push(
+      sampleHeightfieldPoly(width * 0.05, width * 0.95, 44, bottomY, (t) => {
+        const ridge = Math.sin(t * Math.PI * 5 + p1) * 44;
+        const crag = Math.abs(((t * 14) % 2) - 1) * 58 - 29;
+        const caldera = isVolcano && t > 0.42 && t < 0.58 ? 85 : 0;
+        const flankLift = Math.abs(t - 0.5) > 0.25 ? -72 : 12;
+        return height * 0.52 + ridge + crag + flankLift + caldera;
+      })
+    );
+    for (let i = 0; i < 6; i++) {
+      const lx = width * (0.14 + i * 0.14);
+      landmarks.push({
+        kind: mapStyle === 'snowy-peaks' ? 'pine' : 'boulder',
+        x: lx,
+        y: height * 0.5,
+        h: mapStyle === 'snowy-peaks' ? 46 : 24,
+      });
     }
-    blobs.push({ x: width * 0.5, y: height * 0.64, rx: 115, ry: 52 });
   } else if (mapStyle === 'ocean-floor') {
-    // Deep seabed base + tall coral spires & sunken ship arches
-    rects.push({ x: width * 0.5, y: height * 0.83, w: width * 0.9, h: 72 });
-    for (let i = 0; i < 8; i++) {
-      const cx = width * (0.1 + (i / 7) * 0.8) + randRange(rng, -24, 24);
-      const topY = height * randRange(rng, 0.38, 0.66);
-      rects.push({ x: cx, y: (topY + height * 0.8) / 2, w: randRange(rng, 34, 56), h: height * 0.82 - topY });
-      blobs.push({ x: cx, y: topY, rx: randRange(rng, 44, 72), ry: randRange(rng, 28, 42) });
-      landmarks.push({ kind: 'coral', x: cx, y: topY - 24, h: 32 });
+    polys.push(
+      sampleHeightfieldPoly(
+        width * 0.05,
+        width * 0.95,
+        36,
+        bottomY,
+        (t) => height * 0.72 + Math.sin(t * Math.PI * 4.5) * 26
+      )
+    );
+    for (let i = 0; i < 7; i++) {
+      const cx = width * (0.11 + (i / 6) * 0.78) + randRange(rng, -20, 20);
+      const topY = height * randRange(rng, 0.4, 0.62);
+      polys.push(buildFloatingIslandPoly(cx, topY, randRange(rng, 52, 82), height * 0.85 - topY, rng));
+      landmarks.push({ kind: 'coral', x: cx, y: topY, h: 34 });
     }
   } else if (mapStyle === 'space-nexus' || mapStyle === 'cosmos-void') {
-    // Sci-fi orbital deck plates at varying altitudes
     const decks = [
-      { x: 0.16, y: 0.48, w: 220, h: 28 },
-      { x: 0.36, y: 0.62, w: 230, h: 26 },
-      { x: 0.5, y: 0.38, w: 210, h: 26 },
-      { x: 0.64, y: 0.62, w: 230, h: 26 },
-      { x: 0.84, y: 0.48, w: 220, h: 28 },
-      { x: 0.5, y: 0.76, w: 340, h: 32 },
+      { x: 0.16, y: 0.48, w: 230, h: 28 },
+      { x: 0.36, y: 0.62, w: 240, h: 26 },
+      { x: 0.5, y: 0.38, w: 220, h: 26 },
+      { x: 0.64, y: 0.62, w: 240, h: 26 },
+      { x: 0.84, y: 0.48, w: 230, h: 28 },
+      { x: 0.5, y: 0.77, w: 360, h: 32 },
     ];
     for (const d of decks) {
       rects.push({ x: width * d.x, y: height * d.y, w: d.w, h: d.h });
-      blobs.push({ x: width * d.x, y: height * d.y + 18, rx: d.w * 0.36, ry: 24 });
+      polys.push(buildFloatingIslandPoly(width * d.x, height * d.y + 8, d.w * 0.4, 42, rng));
     }
   } else if (mapStyle === 'kharazi-jungle') {
-    // Multi-tier jungle canopy platforms + trunk pillars
-    for (let i = 0; i < 7; i++) {
-      const cx = width * (0.1 + (i / 6) * 0.8);
-      const canopyY = height * (i % 2 === 0 ? 0.44 : 0.62) + randRange(rng, -22, 22);
-      blobs.push({ x: cx, y: canopyY, rx: randRange(rng, 88, 128), ry: randRange(rng, 32, 48) });
-      rects.push({ x: cx, y: (canopyY + height * 0.84) / 2, w: 32, h: height * 0.84 - canopyY });
-      blobs.push({ x: cx, y: height * 0.84, rx: 120, ry: 68 });
-      landmarks.push({ kind: 'tree', x: cx, y: canopyY - 30, h: 46 });
+    polys.push(
+      sampleHeightfieldPoly(
+        width * 0.06,
+        width * 0.94,
+        34,
+        bottomY,
+        (t) => height * 0.68 + Math.sin(t * Math.PI * 3) * 32
+      )
+    );
+    for (let i = 0; i < 6; i++) {
+      const cx = width * (0.12 + (i / 5) * 0.76);
+      const canopyY = height * (i % 2 === 0 ? 0.42 : 0.56) + randRange(rng, -18, 18);
+      polys.push(buildFloatingIslandPoly(cx, canopyY, randRange(rng, 92, 130), 48, rng));
+      rects.push({ x: cx, y: (canopyY + height * 0.82) / 2, w: 28, h: height * 0.82 - canopyY });
+      landmarks.push({ kind: 'palm', x: cx, y: canopyY, h: 52 });
     }
   } else if (mapStyle === 'alien-world') {
-    // Bioluminescent ovoid pods floating at staggered altitudes
-    for (let i = 0; i < 8; i++) {
-      const px = width * (0.1 + (i / 7) * 0.8) + randRange(rng, -25, 25);
-      const py = height * randRange(rng, 0.34, 0.7);
-      const rx = randRange(rng, 78, 118);
-      const ry = randRange(rng, 52, 84);
-      blobs.push({ x: px, y: py, rx, ry });
-      if (i % 2 === 0) {
-        carves.push({ x: px, y: py + 6, rx: rx * 0.42, ry: ry * 0.34 });
-      }
-      landmarks.push({ kind: 'crystal', x: px, y: py - ry, h: 28 });
+    for (let i = 0; i < 7; i++) {
+      const px = width * (0.1 + (i / 6) * 0.8) + randRange(rng, -20, 20);
+      const py = height * randRange(rng, 0.38, 0.66);
+      const hw = randRange(rng, 88, 128);
+      polys.push(buildFloatingIslandPoly(px, py, hw, randRange(rng, 68, 98), rng));
+      landmarks.push({ kind: 'crystal', x: px, y: py, h: 34 });
     }
   } else if (mapStyle === 'ghostly-halls') {
-    // Gothic nave floor + tall arched colonnade roof segments
-    rects.push({ x: width * 0.5, y: height * 0.82, w: width * 0.86, h: 58 });
+    rects.push({ x: width * 0.5, y: height * 0.81, w: width * 0.88, h: 62 });
     for (let i = 0; i < 5; i++) {
       const cx = width * (0.15 + (i / 4) * 0.7);
       rects.push({ x: cx, y: height * 0.54, w: 46, h: height * 0.52 });
-      rects.push({ x: cx, y: height * 0.28, w: 145, h: 26 });
-      landmarks.push({ kind: 'arch', x: cx, y: height * 0.26, h: 38 });
+      rects.push({ x: cx, y: height * 0.28, w: 155, h: 28 });
+      landmarks.push({ kind: 'arch', x: cx, y: height * 0.26, h: 40 });
     }
   } else if (mapStyle === 'mos-le-harmless') {
-    // Separated tropical archipelago islands
     for (let i = 0; i < 5; i++) {
-      const ix = width * (0.12 + (i / 4) * 0.76) + randRange(rng, -20, 20);
-      const iy = height * randRange(rng, 0.54, 0.7);
-      blobs.push({ x: ix, y: iy, rx: randRange(rng, 105, 145), ry: randRange(rng, 68, 98) });
-      blobs.push({ x: ix, y: height * 0.85, rx: randRange(rng, 120, 165), ry: 80 });
-      landmarks.push({ kind: 'tree', x: ix, y: iy - 65, h: 48 });
+      const ix = width * (0.11 + (i / 4) * 0.78) + randRange(rng, -18, 18);
+      const iy = height * randRange(rng, 0.52, 0.66);
+      const hw = randRange(rng, 108, 148);
+      polys.push(
+        sampleHeightfieldPoly(
+          ix - hw,
+          ix + hw,
+          14,
+          bottomY,
+          (t) => iy - Math.sin(t * Math.PI) * 34 + Math.cos(t * 9) * 8
+        )
+      );
+      landmarks.push({ kind: 'palm', x: ix - 14, y: iy, h: 56 });
     }
   } else if (mapStyle === 'wasteland') {
-    // Industrial ruins, broken highway slabs & jagged craters
-    for (let i = 0; i < 10; i++) {
-      const px = width * (0.08 + (i / 9) * 0.84);
-      const py = height * (0.64 + (i % 3) * 0.06);
-      blobs.push({ x: px, y: py, rx: randRange(rng, 95, 138), ry: randRange(rng, 85, 125) });
-      if (i % 2 === 1) {
-        rects.push({ x: px, y: py - 70, w: 140, h: 22 });
-      }
+    polys.push(
+      sampleHeightfieldPoly(width * 0.05, width * 0.95, 38, bottomY, (t) => {
+        return height * 0.62 + Math.sin(t * 11) * 28 + (iHasStep(t) ? -22 : 12);
+      })
+    );
+    for (let i = 0; i < 4; i++) {
+      const px = width * (0.2 + i * 0.2);
+      rects.push({ x: px, y: height * 0.5, w: 132, h: 22 });
+      landmarks.push({ kind: 'boulder', x: px, y: height * 0.5, h: 24 });
     }
     for (let i = 0; i < 5; i++) {
       carves.push({
         x: width * randRange(rng, 0.16, 0.84),
-        y: height * randRange(rng, 0.56, 0.74),
+        y: height * randRange(rng, 0.66, 0.82),
         rx: randRange(rng, 32, 54),
         ry: randRange(rng, 22, 34),
       });
     }
   } else {
-    // Rolling connected hills (grassy-hills, snowy-hills, murky-swamp, graveyard, desert-sands)
-    const segments = 14;
+    // Rolling continuous spline terrain (grassy-hills, snowy-hills, murky-swamp, graveyard, desert-sands)
+    const phaseA = randRange(rng, 0.2, Math.PI * 2);
+    const phaseB = randRange(rng, 0.5, Math.PI * 2);
+    const phaseC = randRange(rng, 0.1, Math.PI * 2);
     const isLowSwamp = mapStyle === 'murky-swamp';
-    const baseRatio = isLowSwamp ? 0.68 : 0.58;
-    const waveAmp = isLowSwamp ? 0.09 : 0.16;
-    for (let i = 0; i <= segments; i++) {
-      const px = width * (0.07 + (i / segments) * 0.86);
-      const hillWave = Math.sin((i / segments) * Math.PI * 2.4 + randRange(rng, -0.4, 0.4));
-      const py = height * (baseRatio + hillWave * waveAmp) + randRange(rng, -28, 28);
-      blobs.push({
-        x: px,
-        y: py,
-        rx: randRange(rng, 92, 148),
-        ry: randRange(rng, 82, 145),
-      });
-      blobs.push({
-        x: px + randRange(rng, -36, 36),
-        y: height * 0.84,
-        rx: randRange(rng, 105, 160),
-        ry: randRange(rng, 95, 135),
-      });
-      if (i % 3 === 1) {
-        landmarks.push({
-          kind: mapStyle === 'graveyard' ? 'tombstone' : 'tree',
-          x: px,
-          y: py - 72,
-          h: mapStyle === 'graveyard' ? 28 : 42,
+    const isDesert = mapStyle === 'desert-sands';
+    const baseRatio = isLowSwamp ? 0.66 : isDesert ? 0.62 : 0.56;
+    const ampA = isLowSwamp ? 44 : 84;
+    const ampB = isDesert ? 28 : 44;
+
+    polys.push(
+      sampleHeightfieldPoly(
+        width * 0.03,
+        width * 0.97,
+        54,
+        bottomY,
+        (t) => {
+          const edgeDrop =
+            t < 0.09
+              ? Math.pow((0.09 - t) / 0.09, 1.55) * height * 0.38
+              : t > 0.91
+                ? Math.pow((t - 0.91) / 0.09, 1.55) * height * 0.38
+                : 0;
+          return (
+            height * baseRatio +
+            Math.sin(t * Math.PI * 2.5 + phaseA) * ampA +
+            Math.cos(t * Math.PI * 5.2 + phaseB) * ampB +
+            Math.sin(t * Math.PI * 9.5 + phaseC) * 14 +
+            edgeDrop
+          );
+        }
+      )
+    );
+
+    // Subterranean crypt pockets only on Graveyard (clean solid rolling earth on Grassy Hills)
+    if (mapStyle === 'graveyard') {
+      for (let c = 0; c < 3; c++) {
+        carves.push({
+          x: width * randRange(rng, 0.24, 0.76),
+          y: height * randRange(rng, 0.72, 0.82),
+          rx: randRange(rng, 58, 92),
+          ry: randRange(rng, 26, 40),
         });
       }
     }
-    if (mapStyle === 'graveyard') {
-      for (let i = 0; i < 4; i++) {
-        carves.push({
-          x: width * randRange(rng, 0.18, 0.82),
-          y: height * randRange(rng, 0.56, 0.74),
-          rx: randRange(rng, 28, 46),
-          ry: randRange(rng, 18, 28),
-        });
+
+    // Populate diverse biome-matched props (snapped accurately to ground in TerrainEngine!)
+    const propCount = 7;
+    for (let i = 0; i < propCount; i++) {
+      const px = Math.round(width * (0.1 + (i / (propCount - 1)) * 0.8) + randRange(rng, -24, 24));
+      let kind: MapLandmark['kind'] = 'tree';
+      if (mapStyle === 'graveyard') {
+        kind = i % 3 === 0 ? 'fence' : i % 3 === 1 ? 'tombstone' : 'pine';
+      } else if (mapStyle === 'snowy-hills') {
+        kind = i % 3 === 0 ? 'boulder' : 'pine';
+      } else if (mapStyle === 'desert-sands') {
+        kind = i % 2 === 0 ? 'pillar' : 'boulder';
+      } else if (mapStyle === 'murky-swamp') {
+        kind = i % 3 === 0 ? 'boulder' : 'tree';
+      } else {
+        kind = i % 4 === 0 ? 'boulder' : 'tree';
       }
+      landmarks.push({
+        kind,
+        x: px,
+        y: height * 0.5,
+        h: kind === 'boulder' || kind === 'fence' ? 24 : 50,
+      });
     }
   }
 
-  return { blobs, rects, carves, landmarks };
+  return { polys, blobs, rects, carves, landmarks };
+}
+
+function iHasStep(t: number): boolean {
+  return Math.sin(t * 17) > 0.2;
 }
 
 export function drawParallaxBackdrop(
@@ -591,6 +734,29 @@ export function drawParallaxBackdrop(
     ctx.fillStyle = nebGrad;
     ctx.fillRect(0, 0, viewWidth, viewHeight);
 
+    if (mapStyle === 'arcane-crystals') {
+      // Luminous curtains behind the rock spires, offset slowly as the camera moves.
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let i = 0; i < 3; i++) {
+        const h = viewHeight * (0.33 + i * 0.07);
+        const light = ctx.createLinearGradient(0, 0, 0, h + 60);
+        light.addColorStop(0, '#2961ac00');
+        light.addColorStop(0.72, i === 0 ? '#22d3ee30' : '#7772ff24');
+        light.addColorStop(1, '#9162ef00');
+        ctx.fillStyle = light;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        for (let x = 0; x <= viewWidth + 8; x += 8) {
+          const a = (x + camX * 0.12) / viewWidth * 7 + timeSec * 0.055 + i * 0.65;
+          ctx.lineTo(x, h + Math.sin(a) * 46 + Math.sin(a * 2.1) * 22);
+        }
+        ctx.lineTo(viewWidth, 0);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
     // Twinkling star field
     for (let i = 0; i < 72; i++) {
       const seedX = ((i * 293 + 47) % 1000) / 1000;
@@ -601,6 +767,10 @@ export function drawParallaxBackdrop(
       ctx.fillStyle = i % 7 === 0 ? palette.crustColor : `rgba(226, 232, 240, ${pulse.toFixed(2)})`;
       const sz = i % 9 === 0 ? 2.6 : 1.5;
       ctx.fillRect(px, py, sz, sz);
+      if (i % 9 === 0) {
+        ctx.fillRect(px + 0.8, py - 4, 1, 10);
+        ctx.fillRect(px - 3, py + 0.8, 8, 1);
+      }
     }
 
     // Glowing Cratered Moon / Ringed Planet
@@ -624,11 +794,11 @@ export function drawParallaxBackdrop(
 
     // Moon surface craters
     ctx.fillStyle = isVolcanic ? 'rgba(127, 29, 29, 0.32)' : 'rgba(100, 116, 139, 0.25)';
-    ctx.beginPath();
-    ctx.arc(moonX - 14, moonY - 8, 9, 0, Math.PI * 2);
-    ctx.arc(moonX + 12, moonY + 10, 11, 0, Math.PI * 2);
-    ctx.arc(moonX + 4, moonY - 18, 6, 0, Math.PI * 2);
-    ctx.fill();
+    for (const [dx, dy, r] of [[-16,-8,7], [13,12,10], [7,-24,5], [-8,24,4], [-24,7,3]]) {
+      ctx.beginPath();
+      ctx.arc(moonX + dx, moonY + dy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     if (mapStyle === 'space-nexus' || mapStyle === 'cosmos-void' || mapStyle === 'alien-world') {
       ctx.strokeStyle = `${palette.crustColor}88`;
@@ -706,6 +876,32 @@ export function drawParallaxBackdrop(
       ctx.lineTo(rx + 180, viewHeight);
       ctx.lineTo(rx + 40, viewHeight);
       ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  if (mapStyle === 'arcane-crystals') {
+    const haze = ctx.createLinearGradient(0, viewHeight * 0.27, 0, viewHeight * 0.65);
+    haze.addColorStop(0, '#312858a3');
+    haze.addColorStop(1, '#292149');
+    for (let i = -1; i < viewWidth / 86 + 2; i++) {
+      const x = i * 86 - (camX * 0.06) % 86;
+      const y = viewHeight * 0.61;
+      const h = (0.11 + Math.sin(i * 22.78) * 0.08 + Math.cos(i * 0.73) * 0.06) * viewHeight;
+      const lean = Math.sin(i * 5) * 36;
+      ctx.fillStyle = haze;
+      ctx.beginPath();
+      ctx.moveTo(x - 66, y + 64);
+      ctx.lineTo(x - 31 + lean, y - h + 42);
+      ctx.lineTo(x + lean, y - h);
+      ctx.lineTo(x + 24 + lean, y - h + 32);
+      ctx.lineTo(x + 72, y + 64);
+      ctx.fill();
+      ctx.fillStyle = '#bfa6ff1a';
+      ctx.beginPath();
+      ctx.moveTo(x + lean, y - h);
+      ctx.lineTo(x - 31 + lean, y - h + 42);
+      ctx.lineTo(x - 45, y + 18);
       ctx.fill();
     }
   }

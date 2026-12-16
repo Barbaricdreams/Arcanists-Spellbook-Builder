@@ -1,3 +1,4 @@
+import { traceShot, traceMinionShot } from './flight';
 import type { MinionAbilityDef, MinionEntity, TurnActionPacket, WizardEntity } from '../types/match';
 import type { MatchEngine } from './matchEngine';
 import type { SpellCombatConfig } from './spellCombat';
@@ -146,86 +147,6 @@ function blastScore(
 // Physics rollouts
 // ---------------------------------------------------------------------------
 
-interface RolloutOpts {
-  gravityScale: number;
-  windScale: number;
-  bounces: number;
-  fuseFrames: number;
-  homing: boolean;
-  speedMul: number;
-}
-
-function rollout(
-  engine: MatchEngine,
-  bot: WizardEntity,
-  ox: number,
-  oy: number,
-  ang: number,
-  pwr: number,
-  opts: RolloutOpts
-): { ix: number; iy: number } {
-  const speed = (pwr / 100) * 16.5 * opts.speedMul;
-  let px = ox + Math.cos(ang) * 18;
-  let py = oy - 8 + Math.sin(ang) * 18;
-  let pvx = Math.cos(ang) * speed;
-  let pvy = Math.sin(ang) * speed;
-  let bouncesLeft = opts.bounces;
-  const enemies = enemiesOf(engine, bot);
-  const maxF = opts.fuseFrames > 0 ? Math.min(opts.fuseFrames, 320) : 170;
-
-  for (let f = 0; f < maxF; f++) {
-    pvx += engine.wind * opts.windScale;
-    pvy += 0.28 * opts.gravityScale;
-
-    // Stage 2 of homing arrows: once past apex, curve toward the nearest enemy.
-    if (opts.homing && pvy > 0 && enemies.length > 0) {
-      let tgt = enemies[0];
-      let bd = Infinity;
-      for (const e of enemies) {
-        const d = Math.hypot(e.x - px, e.y - py);
-        if (d < bd) {
-          bd = d;
-          tgt = e;
-        }
-      }
-      if (bd < 300) {
-        const sp = Math.hypot(pvx, pvy) || 1;
-        const dx = tgt.x - px;
-        const dy = tgt.y - py;
-        const dl = Math.hypot(dx, dy) || 1;
-        pvx = pvx * 0.7 + (dx / dl) * sp * 0.3;
-        pvy = pvy * 0.7 + (dy / dl) * sp * 0.3;
-      }
-    }
-
-    const nx = px + pvx;
-    const ny = py + pvy;
-    for (const e of enemies) {
-      if (Math.hypot(nx - e.x, ny - e.y) < 16) return { ix: nx, iy: ny };
-    }
-    if (engine.terrain.isSolid(nx, ny)) {
-      if (bouncesLeft > 0) {
-        bouncesLeft -= 1;
-        // Reflect on the dominant axis (bouncing bombs).
-        if (!engine.terrain.isSolid(px + pvx, py)) pvy = -pvy * 0.55;
-        else if (!engine.terrain.isSolid(px, py + pvy)) pvx = -pvx * 0.55;
-        else {
-          pvx = -pvx * 0.55;
-          pvy = -pvy * 0.55;
-        }
-        continue;
-      }
-      return { ix: px, iy: py };
-    }
-    if (ny > engine.waterY || nx < -40 || nx > engine.terrain.width + 40) {
-      return { ix: nx, iy: Math.min(ny, engine.waterY) };
-    }
-    px = nx;
-    py = ny;
-  }
-  return { ix: px, iy: py };
-}
-
 function shotAngles(dir: 1 | -1): number[] {
   const out: number[] = [];
   for (let i = 0; i < 22; i++) {
@@ -241,21 +162,17 @@ function bestProjectileShot(
   engine: MatchEngine,
   bot: WizardEntity,
   cfg: SpellCombatConfig,
+  target: WizardEntity,
   dir: 1 | -1,
   towerBreaker = false
 ): (ShotResult & { angleRad: number; power: number }) | null {
-  const opts: RolloutOpts = {
-    gravityScale: cfg.gravityScale,
-    windScale: cfg.windScale,
-    bounces: cfg.bounces,
-    fuseFrames: cfg.archetype === 'projectile-bomb' ? cfg.fuseFrames : 0,
-    homing: cfg.archetype === 'projectile-arrow' && (cfg.homingStrength > 0 || cfg.arrowTurnRadius > 0),
-    speedMul: 1,
-  };
   let best: (ShotResult & { angleRad: number; power: number }) | null = null;
-  for (const ang of shotAngles(dir)) {
-    for (const pwr of SHOT_POWERS) {
-      const { ix, iy } = rollout(engine, bot, bot.x, bot.y, ang, pwr, opts);
+  const angles = shotAngles(dir);
+  angles.push(Math.atan2(target.y - bot.y + 8, target.x - bot.x));
+  for (const ang of angles) {
+    for (const pwr of cfg.archetype === 'projectile-bolt' ? [100] : SHOT_POWERS) {
+      const { x: ix, y: iy, end } = traceShot(engine, bot, cfg, ang, pwr, target, false, 5, 0, false);
+      if (end === 'miss' || end === 'limit') continue;
       const s =
         blastScore(
           engine,
@@ -334,13 +251,12 @@ export function computeBotDecision(engine: MatchEngine, bot: WizardEntity): BotD
     (id) => engine.canWizardCastSpell(bot, id).ok
   );
 
-  if (availableIds.length === 0) return { action: 'pass' };
-
   // Turn 0: FTT / NTPS spawn selection.
-  if (engine.turnNumber === 0 && availableIds.includes('arcane-gate')) {
+  if (engine.turnNumber === 0) {
     return planSpawnGate(engine, bot);
   }
 
+  if (availableIds.length === 0) return { action: 'pass' };
   if (enemies.length === 0) {
     return {
       action: 'cast',
@@ -426,7 +342,7 @@ export function computeBotDecision(engine: MatchEngine, bot: WizardEntity): BotD
 
   for (const id of projectileIds) {
     const cfg = engine.combatById.get(id)!;
-    const shot = bestProjectileShot(engine, bot, cfg, dir, TOWER_BREAKERS.has(id));
+    const shot = bestProjectileShot(engine, bot, cfg, target, dir, TOWER_BREAKERS.has(id));
     if (!shot) continue;
     const sc = scatter(rng, bot);
     consider(shot.score, {
@@ -546,16 +462,11 @@ function planMinionAction(engine: MatchEngine, bot: WizardEntity, m: MinionEntit
     } else if (ab.kind === 'projectile' || ab.kind === 'bolt') {
       const dir: 1 | -1 = nearestEnemy.x >= m.x ? 1 : -1;
       let bestShot: { s: number; a: number; p: number } | null = null;
-      for (const ang of shotAngles(dir)) {
-        for (const pwr of SHOT_POWERS) {
-          const { ix, iy } = rollout(engine, bot, m.x, m.y, ang, pwr, {
-            gravityScale: 1,
-            windScale: 1,
-            bounces: 0,
-            fuseFrames: 0,
-            homing: false,
-            speedMul: 1,
-          });
+      const angles = [...shotAngles(dir), Math.atan2(nearestEnemy.y - m.y, nearestEnemy.x - m.x)];
+      for (const ang of angles) {
+        for (const pwr of ab.kind === 'bolt' ? [100] : SHOT_POWERS) {
+          const { x: ix, y: iy, end } = traceMinionShot(engine, m, ab, ang, pwr, false);
+          if (end === 'miss' || end === 'limit') continue;
           const s = blastScore(engine, bot, ix, iy, ab.damage, ab.blastRadius, ab.knockback);
           if (!bestShot || s > bestShot.s) bestShot = { s, a: ang, p: pwr };
         }

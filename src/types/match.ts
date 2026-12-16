@@ -123,7 +123,14 @@ export interface TrapEntity {
   id: string;
   ownerId: string;
   team: number;
-  kind: 'arcane-glyph' | 'arcane-sigil' | 'sand-trap' | 'conductor-rod' | 'present';
+  kind:
+    | 'arcane-glyph'
+    | 'arcane-sigil'
+    | 'sand-trap'
+    | 'conductor-rod'
+    | 'present'
+    | 'thorn-mine'
+    | 'butterfly-jar';
   x: number;
   y: number;
   radius: number;
@@ -281,6 +288,7 @@ export interface WizardEntity {
   energiserTurns: number;
   energiserPermanent: boolean;
   flameShieldTurns: number;
+  flameShieldSuppressed?: boolean;
   windShieldTurns: number;
   staticShieldTurns: number;
   iceShieldCharges: number;
@@ -295,6 +303,27 @@ export interface WizardEntity {
   bearFormTurns: number;
   santaFormTurns: number;
   apparitionTurns: number;
+  retributionTurns: number;
+  hitFlashFrames: number;
+  flightExpiresAtTurnEnd?: boolean;
+  stormShieldZappedIds?: string[];
+  entangled?: boolean;
+  darkDefencesActive?: boolean;
+  glideTurns?: number;
+  infectedTurns?: number;
+  infectedOwnerId?: string | null;
+  healingHalvedTurns?: number;
+  bloodPactPartnerId?: string | null;
+  harmonyTurns?: number;
+  lastAxeCastTurn?: number;
+  javelinCasts?: number;
+  fusionTurns?: number;
+  gravityDebuffTurns?: number;
+  gravityWellTurns?: number;
+  sandsOfTimeTarget?: { x: number; y: number } | null;
+  sandbagBonusHp?: number;
+  sandMiteHostDmg?: number;
+  sandMiteOwnerId?: string | null;
   damageDealt: number;
   spellsCast: number;
   kills: number;
@@ -346,6 +375,21 @@ export interface MinionEntity {
   color: string;
   alive: boolean;
   turnsRemaining: number;
+  entangled?: boolean;
+  cursedByOwnerId?: string | null;
+  curseTurns?: number;
+  hydrationStacks?: number;
+  waterTrollHitIds?: string[];
+  trappedInJar?: boolean;
+  infectedTurns?: number;
+  infectedOwnerId?: string | null;
+  dispelAura?: boolean;
+  canPhaseTerrain?: boolean;
+  regenPerTurn?: number;
+  sandImmune?: boolean;
+  reflectRatio?: number;
+  unhostedTurns?: number;
+  mindControlledReturnOwnerId?: string | null;
 }
 
 export interface TowerEntity {
@@ -371,6 +415,9 @@ export interface TowerEntity {
   dispelAura: boolean;
   isWatchtower: boolean;
   crumbleOnTurn: number | null;
+  flatDamageReduction?: number;
+  sandImmune?: boolean;
+  decayPerTurn?: number;
   color: string;
   alive: boolean;
 }
@@ -409,6 +456,7 @@ export interface ProjectileEntity {
   isBolt?: boolean;
   volleyId?: string;
   isWaterDroplet?: boolean;
+  originMinionId?: string;
   stickyUnitId?: string | null;
   arrowStage?: 'launch' | 'turn' | 'lock' | 'exhausted';
   arrowTargetX?: number;
@@ -422,7 +470,88 @@ export interface ProjectileEntity {
   isFreshWater?: boolean;
   whisperPhaseFrames?: number;
   allowSelfArcane?: boolean;
+  bounceExplodes?: boolean;
+  addsTerrainRadius?: number;
+  addsTerrainColor?: string;
+  clusterSpellKind?:
+    | 'arcane-arrow'
+    | 'magma'
+    | 'napalm'
+    | 'rock'
+    | 'mud'
+    | 'ice-shard'
+    | 'ice-ball'
+    | 'thorn'
+    | 'gear'
+    | 'firework'
+    | 'star'
+    | 'brine'
+    | 'sand';
+  lifestealRatio?: number;
+  pullInward?: boolean;
+  shedsGearsEvery?: number;
+  distanceDamageScale?: number;
+  bounceDamageBonus?: number;
+  appliesBleed?: boolean;
+  appliesFreeze?: boolean;
+  spawnsMinionSpellId?: string;
+  spawnsTreeOnImpact?: boolean;
+  startX?: number;
+  startY?: number;
+  spawnsNapalmCount?: number;
+  damageCapGroup?: string;
+  damageCapMax?: number;
+  noTerrainDamage?: boolean;
+  detonateAtApex?: boolean;
+  isSnow?: boolean;
+  passesStaticShield?: boolean;
+  conductorRod?: boolean;
+  piercesTerrainCount?: number;
+  exitingTowerId?: string;
+  appliesEntangle?: boolean;
+  spawnsThornMine?: boolean;
+  spawnsVineRing?: boolean;
+  isHydrationOrb?: boolean;
+  isWaterBall?: boolean;
+  spawnsStaticField?: boolean;
+  stripsFlameShield?: boolean;
+  isCallingBell?: boolean;
+  solidifiesOnStop?: boolean;
+  doubleTowerDmg?: boolean;
+  spawnsBeeOnImpact?: boolean;
+  appliesStun?: boolean;
+  appliesFleshWound?: boolean;
+  appliesInfection?: boolean;
+  ignoresDeflectors?: boolean;
+  appliesCollisionCourse?: boolean;
+  appliesGravityTurns?: number;
+  appliesGravityWell?: boolean;
+  spawnsDelayedDarkMatter?: boolean;
+  visualKind?: ProjectileVisualKind;
 }
+
+export type ProjectileVisualKind =
+  | 'fireball'
+  | 'arrow'
+  | 'bomb'
+  | 'boulder'
+  | 'mud'
+  | 'snow'
+  | 'ice'
+  | 'lightning'
+  | 'water'
+  | 'thorn'
+  | 'skull'
+  | 'gear'
+  | 'star'
+  | 'blood'
+  | 'axe'
+  | 'rocket'
+  | 'light'
+  | 'sand'
+  | 'clam'
+  | 'vine'
+  | 'orb';
 
 export interface HazardEntity {
   id: string;
@@ -436,7 +565,26 @@ export interface HazardEntity {
     | 'black-hole'
     | 'mist'
     | 'vortex'
-    | 'sanctuary';
+    | 'sanctuary'
+    | 'storm-cloud'
+    | 'blizzard-cloud'
+    | 'static-orb'
+    | 'natures-wrath'
+    | 'rain-cloud'
+    | 'maelstrom'
+    | 'static-field'
+    | 'morning-sun'
+    | 'autumn-leaves'
+    | 'magical-barrier'
+    | 'blood-mist'
+    | 'prickly-barrier'
+    | 'grove-renewal'
+    | 'shooting-stars'
+    | 'supernova'
+    | 'dark-matter-echo'
+    | 'pyramid'
+    | 'collision-course'
+    | 'sandstorm-wave';
   x: number;
   y: number;
   radius: number;
@@ -445,6 +593,11 @@ export interface HazardEntity {
   turnsRemaining: number;
   maxTurns: number;
   color: string;
+  suppressedUntilOwnerTurn?: boolean;
+  eruptionLevel?: number;
+  napalmConsumed?: boolean;
+  vortexDirection?: 1 | -1;
+  barrierHitsLeft?: number;
 }
 
 export interface FloatingText {

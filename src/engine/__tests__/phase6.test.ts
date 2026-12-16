@@ -349,7 +349,8 @@ describe('Phase 6: Full Match Options, AI v2, Replays & Progression', () => {
     e1.terrain.addTerrainRect(enemy.x, enemy.y + 18, 120, 20, '#695730');
     e1.terrain.addTerrainRect(bot.x, bot.y + 18, 180, 20, '#695730');
     e1.activeWizardIndex = 1;
-    e1.castSpell(enemy.id, 'fortress', 0, 50, enemy.x, enemy.y); // place shelter
+    enemy.spellIds[0] = 'fortress';
+    expect(e1.castSpell(enemy.id, 'fortress', 0, 50, enemy.x, enemy.y)).toBe(true);
     e1.activeWizardIndex = 0;
     e1.phase = 'aiming';
     e1.castSpell(bot.id, 'summon-imps', 0, 50, bot.x + 20, bot.y);

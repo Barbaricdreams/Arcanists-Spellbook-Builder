@@ -117,14 +117,48 @@ class SoundEngine {
           ? 640
           : element === 'frost'
             ? 520
-            : 460;
-    this.playTone(base, base * 0.45, 0.16, 'triangle', 0.22);
+            : element === 'water'
+              ? 430
+              : element === 'nature'
+                ? 560
+                : element === 'light'
+                  ? 720
+                  : element === 'death' || element === 'blood'
+                    ? 290
+                    : element === 'stone'
+                      ? 250
+                      : 460;
+    const wave: OscillatorType =
+      element === 'storm' || element === 'death'
+        ? 'sawtooth'
+        : element === 'frost' || element === 'light'
+          ? 'sine'
+          : 'triangle';
+    this.playTone(base, base * 0.45, 0.16, wave, 0.22);
   }
 
   playExplosion(element: DamageElement = 'normal', intensity = 1): void {
     const dur = Math.min(0.45, 0.2 + intensity * 0.12);
-    this.playNoise(dur, element === 'frost' ? 1400 : 420, 0.3);
-    this.playTone(135, 38, dur, 'sawtooth', 0.22);
+    const cutoff =
+      element === 'frost'
+        ? 1450
+        : element === 'water'
+          ? 900
+          : element === 'light'
+            ? 1250
+            : element === 'stone'
+              ? 320
+              : 440;
+    const endFreq = element === 'frost' ? 68 : element === 'light' ? 92 : 36;
+    this.playNoise(dur, cutoff, 0.3);
+    this.playTone(element === 'light' ? 190 : 135, endFreq, dur, 'sawtooth', 0.22);
+  }
+
+  playTurnStart(): void {
+    this.playTone(440, 587, 0.14, 'triangle', 0.18);
+    setTimeout(() => {
+      this.playTone(660, 880, 0.16, 'sine', 0.16);
+    }, 95);
   }
 
   playSplash(): void {

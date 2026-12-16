@@ -121,6 +121,9 @@ export function applyWaterCleanseAndShieldStrip(wiz: WizardEntity): {
   wiz.bleedTurns = 0;
   wiz.bleedDamage = 0;
   wiz.bleedOwnerId = null;
+  wiz.infectedTurns = 0;
+  wiz.infectedOwnerId = null;
+  wiz.entangled = false;
 
   wiz.shield = 0;
   wiz.flameShieldTurns = 0;
@@ -149,6 +152,7 @@ export function applySanctuaryPurge(wiz: WizardEntity): boolean {
     wiz.bearFormTurns > 0 ||
     wiz.santaFormTurns > 0 ||
     wiz.apparitionTurns > 0 ||
+    Boolean(wiz.entangled) ||
     (wiz.flying && !wiz.shiningPowerActive);
 
   wiz.shield = 0;
@@ -161,6 +165,7 @@ export function applySanctuaryPurge(wiz: WizardEntity): boolean {
   wiz.bearFormTurns = 0;
   wiz.santaFormTurns = 0;
   wiz.apparitionTurns = 0;
+  wiz.entangled = false;
   wiz.flying = wiz.shiningPowerActive;
 
   // Preserved by official rule: lichForm, shiningPowerActive, energiserTurns, energiserPermanent

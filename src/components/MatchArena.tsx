@@ -62,6 +62,7 @@ import {
   releaseLeftClick,
   syncAimForSpell,
 } from '../engine/aiming';
+import { frameArena, updateCursorAim } from '../engine/arenaCamera';
 import { executeBotTurn } from '../engine/botAI';
 import { FamiliarSprite, SpellSigilIcon } from './Icons';
 
@@ -157,6 +158,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   const [lastReplayFile, setLastReplayFile] = useState<ReplayFile | null>(null);
   const [matchReward, setMatchReward] = useState<RecordResult | null>(null);
   const [matchWinnerId, setMatchWinnerId] = useState<string | null>(null);
+  const [turnToast, setTurnToast] = useState<{ label: string; color: string } | null>(null);
   const [syncStats, setSyncStats] = useState<LockstepSyncStats | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [arenaChatInput, setArenaChatInput] = useState('');
@@ -164,6 +166,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     isSpectator ? 'spectator' : 'game'
   );
   const finishedHandledRef = useRef(false);
+  const prevTurnKeyRef = useRef('');
   const lockstepRef = useRef<LockstepSyncController | null>(null);
   const spectatorFocusIdRef = useRef('');
   const onSendLockstepRef = useRef(onSendLockstepMessage);
@@ -172,7 +175,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   onBroadcastPacketRef.current = onBroadcastPacket;
 
   // Camera & Input Refs
-  const camRef = useRef({ x: 800, y: 450, zoom: 1.0, manualPan: false });
+  const camRef = useRef({ x: 800, y: 450, zoom: 1, manualPan: false, autoFit: true });
+  const cursorRef = useRef<{ x: number; y: number } | null>(null);
   const aimRef = useRef<AimOverlayState>(createInitialAimState('arcane-gate'));
   const keysRef = useRef<Set<string>>(new Set());
   const latchedJumpRef = useRef<'none' | 'high' | 'long'>('none');
@@ -289,13 +293,19 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       y: firstWiz?.y ?? engine.terrain.height / 2,
       zoom: 1.0,
       manualPan: false,
+      autoFit: true,
     };
+    const canvas = canvasRef.current;
+    if (canvas) frameArena(camRef.current, engine, canvas.clientWidth, canvas.clientHeight, 1);
+    aimRef.current = createInitialAimState(engine.selectedSpellId);
+    setBombFuseSeconds(5);
     const initCfg = engine.combatById.get(engine.selectedSpellId);
     if (initCfg) {
       syncAimForSpell(aimRef.current, engine.selectedSpellId, initCfg.archetype, firstWiz?.lastShot ?? null);
     }
     setArrowTargetSet(false);
     aiPendingTurnRef.current = '';
+    prevTurnKeyRef.current = '';
     finishedHandledRef.current = false;
     setLastReplayFile(null);
     setMatchReward(null);
@@ -402,14 +412,12 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       if (engine && canvas) {
         // Resize canvas to physical container
         const rect = canvas.getBoundingClientRect();
-        if (
-          rect.width > 0 &&
-          rect.height > 0 &&
-          (canvas.width !== Math.round(rect.width) ||
-            canvas.height !== Math.round(rect.height))
-        ) {
-          canvas.width = Math.round(rect.width);
-          canvas.height = Math.round(rect.height);
+        const ratio = Math.min(window.devicePixelRatio || 1, 2);
+        const width = Math.round(rect.width * ratio);
+        const height = Math.round(rect.height * ratio);
+        if (width && height && (canvas.width !== width || canvas.height !== height)) {
+          canvas.width = width;
+          canvas.height = height;
         }
 
         const active = engine.getActiveWizard();
@@ -473,7 +481,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
 
         // Authentic 4-way Camera Pan keys (Arrow keys, matching Arcanists)
         const keysNow = keysRef.current;
-        const panSpeed = 10 / camRef.current.zoom;
+        const panSpeed = 600 * dt / camRef.current.zoom;
         if (keysNow.has('ArrowLeft') || (kb.panLeft !== 'KeyQ' && keysNow.has(kb.panLeft))) {
           camRef.current.manualPan = true;
           camRef.current.x -= panSpeed;
@@ -507,7 +515,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
             aiPendingTurnRef.current = turnKey;
             window.setTimeout(() => {
               const cur = engineRef.current;
-              if (!cur || cur.phase !== 'aiming') return;
+              if (cur !== engine || cur.phase !== 'aiming' || aiPendingTurnRef.current !== turnKey) return;
               const bot = cur.getActiveWizard();
               if (!bot || bot.id !== active.id) return;
               executeBotTurn(
@@ -548,25 +556,11 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           }
         }
 
-        // Smooth camera auto-follow (projectile > selected minion > active wizard) unless manually panned
-        if (!camRef.current.manualPan) {
-          const followTarget =
-            engine.projectiles[0] ??
-            engine.getSelectedMinion() ??
-            engine.getActiveWizard() ?? { x: 800, y: 450 };
-          camRef.current.x += (followTarget.x - camRef.current.x) * 0.1;
-          camRef.current.y += (followTarget.y - camRef.current.y) * 0.1;
+        frameArena(camRef.current, engine, rect.width, rect.height, dt);
+        const cursor = cursorRef.current;
+        if (cursor && !draggingCamRef.current.active && engine.phase === 'aiming') {
+          updateCursorAim(aimRef.current, camRef.current, cursor.x, cursor.y, rect, engine);
         }
-
-        // Soft camera clamping so arena edges & wizard nameplates remain comfortably inside viewport
-        const viewHalfW = canvas.width / (2 * camRef.current.zoom);
-        const viewHalfH = canvas.height / (2 * camRef.current.zoom);
-        const minCamX = Math.min(engine.terrain.width / 2, Math.max(120, viewHalfW - 140));
-        const maxCamX = Math.max(engine.terrain.width / 2, engine.terrain.width - Math.max(120, viewHalfW - 140));
-        const minCamY = Math.min(engine.terrain.height / 2, Math.max(90, viewHalfH - 120));
-        const maxCamY = Math.max(engine.terrain.height / 2, engine.terrain.height - Math.max(90, viewHalfH - 170));
-        camRef.current.x = Math.max(minCamX, Math.min(maxCamX, camRef.current.x));
-        camRef.current.y = Math.max(minCamY, Math.min(maxCamY, camRef.current.y));
 
         const ctx = canvas.getContext('2d');
         if (ctx) {
@@ -579,12 +573,12 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           } else {
             shakeRef.current = 0;
           }
-          aimRef.current.selectedSpellId = engine.selectedSpellId;
+          ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
           aimRef.current.showTrajectory = userSettingsRef.current.showTrajectory;
           engine.render(
             ctx,
-            canvas.width,
-            canvas.height,
+            rect.width,
+            rect.height,
             camRef.current.x + shakeX,
             camRef.current.y + shakeY,
             camRef.current.zoom,
@@ -597,8 +591,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
             minimapRef.current,
             camRef.current.x,
             camRef.current.y,
-            canvas.width,
-            canvas.height,
+            rect.width,
+            rect.height,
             camRef.current.zoom
           );
         }
@@ -643,14 +637,30 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
 
   useEffect(() => {
     setConfirmSurrender(false);
+    camRef.current.manualPan = false;
+    keysRef.current.clear();
+    latchedJumpRef.current = 'none';
   }, [snapshot?.activeWizardId, snapshot?.turnNumber]);
+
+  useEffect(() => {
+    if (!snapshot || snapshot.phase !== 'aiming' || !activeWizard) return;
+    const key = `${snapshot.turnNumber}:${activeWizard.id}`;
+    if (prevTurnKeyRef.current === key) return;
+    prevTurnKeyRef.current = key;
+    if (canControlActive) {
+      soundEngine.playTurnStart();
+    }
+    setTurnToast({ label: `Turn ${snapshot.turnNumber} — ${activeWizard.name}`, color: activeWizard.color });
+    const tid = window.setTimeout(() => setTurnToast(null), 1700);
+    return () => window.clearTimeout(tid);
+  }, [snapshot?.turnNumber, snapshot?.activeWizardId, snapshot?.phase, canControlActive]);
 
   // Keep aiming state synced when selected spell or active turn changes
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine || !snapshot) return;
     const cfg = engine.combatById.get(snapshot.selectedSpellId);
-    if (cfg && aimRef.current.selectedSpellId !== snapshot.selectedSpellId) {
+    if (cfg) {
       syncAimForSpell(
         aimRef.current,
         snapshot.selectedSpellId,
@@ -659,7 +669,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       );
       setArrowTargetSet(false);
     }
-  }, [snapshot?.selectedSpellId, snapshot?.activeWizardId, activeWizard?.lastShot]);
+  }, [snapshot?.selectedSpellId, snapshot?.activeWizardId, snapshot?.turnNumber, snapshot?.selectedUnitId]);
 
   const fireMinionAbility = (powerValue: number, targetX: number, targetY: number) => {
     const engine = engineRef.current;
@@ -707,9 +717,10 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       altExtend: aimRef.current.altExtend,
       fuseSeconds: aimRef.current.bombFuseSeconds,
     };
+    const spellId = engine.selectedSpellId;
     const ok = engine.castSpell(
       wiz.id,
-      engine.selectedSpellId,
+      spellId,
       aimRef.current.angleRad,
       powerValue,
       tx,
@@ -720,7 +731,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       aimRef.current.lastShot = {
         angleRad: aimRef.current.angleRad,
         power: powerValue,
-        spellId: engine.selectedSpellId,
+        spellId,
       };
       aimRef.current.arrowTargetX = null;
       aimRef.current.arrowTargetY = null;
@@ -729,7 +740,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         emitActionPacket({
           type: 'CAST_SPELL',
           wizardId: wiz.id,
-          spellId: engine.selectedSpellId,
+          spellId,
           angleRad: aimRef.current.angleRad,
           power: powerValue,
           targetX: tx,
@@ -775,7 +786,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       }
 
       // Authentic Arcanists Number Keys: 1-5 fuse when Bomb selected; otherwise 1-9/0 select spell slot
-      if (/^Digit[0-9]$/.test(e.code)) {
+      if (/^Digit[0-9]$/.test(e.code) && canControlActiveRef.current && !engineRef.current?.getSelectedMinion()) {
         const engine = engineRef.current;
         const selectedCfg = engine ? engine.combatById.get(engine.selectedSpellId) : null;
         if (selectedCfg?.archetype === 'projectile-bomb' && e.code >= 'Digit1' && e.code <= 'Digit5') {
@@ -785,17 +796,10 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         } else if (engine && hudWizardRef.current) {
           const digit = Number(e.code.replace('Digit', ''));
           const slotIdx = digit === 0 ? 9 : digit - 1;
-          const allSpells = [...hudWizardRef.current.spellIds, ...hudWizardRef.current.familiarSpells];
+          const allSpells = engine.turnNumber === 0 ? ['arcane-gate']
+            : [...hudWizardRef.current.spellIds, ...hudWizardRef.current.familiarSpells];
           const chosenId = allSpells[slotIdx];
-          if (chosenId) {
-            engine.selectedSpellId = chosenId;
-            const cfg = engine.combatById.get(chosenId);
-            if (cfg) {
-              syncAimForSpell(aimRef.current, chosenId, cfg.archetype, activeWizardRef.current?.lastShot ?? null);
-            }
-            setArrowTargetSet(false);
-            engine.emitSnapshot();
-          }
+          if (chosenId) handleSelectSpell(chosenId);
         }
       }
 
@@ -834,7 +838,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       }
 
       // Authentic `Q`: Pass / Skip Turn
-      if (e.code === 'KeyQ') {
+      if (e.code === 'KeyQ' && !e.repeat) {
         const engine = engineRef.current;
         if (engine && canControlActiveRef.current && activeWizardRef.current) {
           engine.endTurn();
@@ -845,15 +849,24 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       }
 
       // Authentic `V`: Center Camera on Active Unit
+      if (e.code === 'Escape') {
+        const cfg = engineRef.current?.combatById.get(aimRef.current.selectedSpellId);
+        if (cfg) cancelChargeOrTarget(aimRef.current, cfg.archetype);
+        setArrowTargetSet(aimRef.current.arrowTargetX !== null);
+        setShowControlsHelp(false);
+      }
       if (e.code === 'KeyV') {
         camRef.current.manualPan = false;
+        camRef.current.autoFit = true;
       }
 
       // Authentic `-` / `=`: Zoom Out / In
       if (e.code === 'Minus') {
-        camRef.current.zoom = Math.max(0.65, camRef.current.zoom - 0.1);
+        camRef.current.autoFit = false;
+        camRef.current.zoom = Math.max(0.5, camRef.current.zoom - 0.1);
       } else if (e.code === 'Equal') {
-        camRef.current.zoom = Math.min(1.65, camRef.current.zoom + 0.1);
+        camRef.current.autoFit = false;
+        camRef.current.zoom = Math.min(2.3, camRef.current.zoom + 0.1);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -881,15 +894,11 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     };
   }, [isOnlineMatch, onBroadcastPacket]);
 
-  const screenToWorld = (clientX: number, clientY: number) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return { wx: 800, wy: 450 };
-    const rect = canvas.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
-    const wx = (sx - canvas.width / 2) / camRef.current.zoom + camRef.current.x;
-    const wy = (sy - canvas.height / 2) / camRef.current.zoom + camRef.current.y;
-    return { wx, wy };
+  const trackCursor = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    cursorRef.current = { x: e.clientX, y: e.clientY };
+    const engine = engineRef.current;
+    if (engine) updateCursorAim(aimRef.current, camRef.current, e.clientX, e.clientY,
+      e.currentTarget.getBoundingClientRect(), engine);
   };
 
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -912,15 +921,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       return;
     }
 
-    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
-    aimRef.current.targetX = wx;
-    aimRef.current.targetY = wy;
-    const selMinion = engineRef.current?.getSelectedMinion();
-    if (selMinion) {
-      aimRef.current.angleRad = Math.atan2(wy - selMinion.y, wx - selMinion.x);
-    } else if (activeWizard) {
-      aimRef.current.angleRad = Math.atan2(wy - (activeWizard.y - 8), wx - activeWizard.x);
-    }
+    trackCursor(e);
   };
 
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -948,9 +949,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
 
     if (e.button === 0 && canControlActive) {
       if (engine.turnDelayRemaining > 0) return;
-      const { wx, wy } = screenToWorld(e.clientX, e.clientY);
-      aimRef.current.targetX = wx;
-      aimRef.current.targetY = wy;
+      trackCursor(e);
+      const { targetX: wx, targetY: wy } = aimRef.current;
 
       if (selMinion && activeWizard) {
         aimRef.current.angleRad = Math.atan2(wy - selMinion.y, wx - selMinion.x);
@@ -959,19 +959,15 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           selMinion.abilities.find((a) => a.id === engine.selectedMinionAbilityId) ??
           selMinion.abilities[0];
         if (!ab || !isMinionAbilityUnlocked(ab, activeWizard)) return;
-        if (ab.kind === 'projectile' || ab.kind === 'bolt') {
+        if (ab.kind === 'projectile') {
           beginLeftClick(aimRef.current, 'projectile-ball', wx, wy);
         } else {
-          fireMinionAbility(aimRef.current.power, wx, wy);
+          fireMinionAbility(100, wx, wy);
         }
         return;
       }
 
       if (!cfg) return;
-      if (activeWizard) {
-        aimRef.current.angleRad = Math.atan2(wy - (activeWizard.y - 8), wx - activeWizard.x);
-      }
-
       const check = engine.canWizardCastSpell(activeWizard!, engine.selectedSpellId);
       if (!check.ok) return;
 
@@ -1000,6 +996,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     }
 
     if (e.button === 0) {
+      trackCursor(e);
       const rel = releaseLeftClick(aimRef.current);
       if (rel.shouldFire) {
         fireCast(rel.power, aimRef.current.targetX, aimRef.current.targetY);
@@ -1008,6 +1005,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   };
 
   const handleCanvasMouseLeave = () => {
+    cursorRef.current = null;
     draggingCamRef.current.active = false;
     if (aimRef.current.isCharging) {
       const engine = engineRef.current;
@@ -1020,7 +1018,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
 
   const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     const delta = e.deltaY > 0 ? -0.1 : 0.1;
-    camRef.current.zoom = Math.max(0.65, Math.min(1.65, camRef.current.zoom + delta));
+    camRef.current.autoFit = false;
+    camRef.current.zoom = Math.max(0.5, Math.min(2.3, camRef.current.zoom + delta));
   };
 
   const handleMinimapClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1037,11 +1036,12 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
 
   const handleSelectSpell = (spellId: string) => {
     const engine = engineRef.current;
-    if (!engine) return;
+    const active = engine?.getActiveWizard();
+    if (!engine || !active || !canControlActiveRef.current || !engine.canWizardCastSpell(active, spellId).ok) return;
     engine.selectedSpellId = spellId;
     const cfg = engine.combatById.get(spellId);
     if (cfg) {
-      syncAimForSpell(aimRef.current, spellId, cfg.archetype, activeWizard?.lastShot ?? null);
+      syncAimForSpell(aimRef.current, spellId, cfg.archetype, active.lastShot);
     } else {
       aimRef.current.selectedSpellId = spellId;
     }
@@ -1127,17 +1127,31 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         : null,
     [snapshot, activeWizard, ownedMinions]
   );
-  const displaySpell = hoveredHotbarSpell ?? (snapshot ? spellById.get(snapshot.selectedSpellId) ?? null : null);
+  const selectedCfg = snapshot ? engineRef.current?.combatById.get(snapshot.selectedSpellId) : null;
+  const selectedCheck = displayWizard && selectedCfg
+    ? engineRef.current?.canWizardCastSpell(displayWizard, selectedCfg.spell.id) : null;
+  const ability = selectedMinion?.abilities.find(a => a.id === snapshot?.selectedMinionAbilityId);
+  const mode = selectedCfg?.archetype;
+  const hint = selectedMinion
+    ? selectedMinion.actedThisTurn ? 'Already acted · C to switch' : ability?.kind === 'projectile' ? 'Hold to charge' : 'Click to use'
+    : !selectedCheck?.ok ? selectedCheck?.reason
+    : mode === 'projectile-arrow' ? arrowTargetSet ? 'Hold to launch · Right-click to clear' : 'Click a target, then hold to launch'
+    : mode === 'projectile-bolt' ? 'Click to fire'
+    : mode === 'projectile-ball' || mode === 'projectile-bomb' ? 'Hold to charge · Release to cast'
+    : mode === 'minion' ? 'Click to summon'
+    : mode?.startsWith('targeted') ? 'Click a target' : 'Click to cast';
   const hoveredCheck = useMemo(() => {
     if (!hoveredHotbarSpell || !displayWizard || !engineRef.current) return null;
     return engineRef.current.canWizardCastSpell(displayWizard, hoveredHotbarSpell.id);
   }, [hoveredHotbarSpell, displayWizard, snapshot]);
+  const hoveredCfg = hoveredHotbarSpell ? engineRef.current?.combatById.get(hoveredHotbarSpell.id) ?? null : null;
   const windNorm = snapshot && snapshot.windEnabled ? Math.max(-1, Math.min(1, snapshot.wind / 0.12)) : 0;
 
   return (
     <div className="arena-shell">
       {/* Main Battlefield Canvas */}
       <canvas
+        aria-label="Match battlefield"
         ref={canvasRef}
         className="arena-canvas"
         onMouseMove={handleCanvasMouseMove}
@@ -1213,6 +1227,41 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                       />
                     </div>
                   )}
+                  {w.alive &&
+                    (w.invulnTurns > 0 ||
+                      w.energiserPermanent ||
+                      w.energiserTurns > 0 ||
+                      w.flameShieldTurns > 0 ||
+                      w.windShieldTurns > 0 ||
+                      w.staticShieldTurns > 0 ||
+                      w.stormShieldTurns > 0 ||
+                      w.iceShieldCharges > 0 ||
+                      w.retributionTurns > 0 ||
+                      w.lichForm ||
+                      w.flying ||
+                      w.frozenTurns > 0 ||
+                      w.bleedTurns > 0) && (
+                      <div className="arena-status-row">
+                        {w.invulnTurns > 0 && <span className="arena-status-chip">INV {w.invulnTurns}t</span>}
+                        {(w.energiserPermanent || w.energiserTurns > 0) && (
+                          <span className="arena-status-chip">PWR {w.energiserPermanent ? '∞' : `${w.energiserTurns}t`}</span>
+                        )}
+                        {w.flameShieldTurns > 0 && <span className="arena-status-chip">FLM {w.flameShieldTurns}t</span>}
+                        {w.windShieldTurns > 0 && <span className="arena-status-chip">WND {w.windShieldTurns}t</span>}
+                        {w.staticShieldTurns > 0 && <span className="arena-status-chip">STC {w.staticShieldTurns}t</span>}
+                        {w.stormShieldTurns > 0 && <span className="arena-status-chip">STM {w.stormShieldTurns}t</span>}
+                        {w.iceShieldCharges > 0 && <span className="arena-status-chip">ICE {w.iceShieldCharges}</span>}
+                        {w.retributionTurns > 0 && <span className="arena-status-chip">RET {w.retributionTurns}t</span>}
+                        {w.lichForm && <span className="arena-status-chip">LICH</span>}
+                        {w.flying && <span className="arena-status-chip">FLY</span>}
+                        {w.frozenTurns > 0 && (
+                          <span className="arena-status-chip is-debuff">FRZ {w.frozenTurns}t</span>
+                        )}
+                        {w.bleedTurns > 0 && (
+                          <span className="arena-status-chip is-debuff">BLD {w.bleedTurns}t</span>
+                        )}
+                      </div>
+                    )}
                 </div>
               );
             })}
@@ -1222,9 +1271,9 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           <div className="arena-clock-box">
             <div
               className="arena-turn-num"
-              title={`Round ${snapshot.turnNumber} of ${snapshot.maxTurns} (Hard Draw at Turn ${snapshot.maxTurns})`}
+              title={settings.sandbox ? 'Sandbox' : `Round ${snapshot.turnNumber} of ${snapshot.maxTurns} (Hard Draw at Turn ${snapshot.maxTurns})`}
             >
-              Turn {snapshot.turnNumber}/{snapshot.maxTurns}
+              Turn {snapshot.turnNumber}{!settings.sandbox && `/${snapshot.maxTurns}`}
             </div>
             {snapshot.turnDelayRemainingSeconds > 0 ? (
               <div className="arena-delay-badge" title="Turn-Start Grace Delay">
@@ -1291,11 +1340,18 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                 {snapshot.arenaSeason.toUpperCase()}
               </span>
             )}
-            {snapshot.armageddonActive && (
+            {snapshot.armageddonActive ? (
               <span className="game-badge warn">
                 <Flame size={11} />
                 ARMAGEDDON
               </span>
+            ) : (
+              settings.armageddon !== 'none' &&
+              snapshot.armageddonTurn > snapshot.turnNumber && (
+                <span className="game-badge" title="Turns until Armageddon">
+                  Armageddon {snapshot.armageddonTurn - snapshot.turnNumber}t
+                </span>
+              )
             )}
             {isSpectator && (
               <span className="spectator-banner" title="Read-only Spectator mode — press C/N to cycle units">
@@ -1351,7 +1407,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
               className="game-btn game-btn-sm"
               onClick={() => {
                 camRef.current.manualPan = false;
-                camRef.current.zoom = 1.0;
+                camRef.current.autoFit = true;
               }}
               title="Re-center camera on active wizard [V]"
             >
@@ -1462,6 +1518,12 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         </div>
       )}
 
+      {turnToast && snapshot?.phase === 'aiming' && (
+        <div className="arena-turn-toast" style={{ borderColor: turnToast.color }}>
+          <span>{turnToast.label}</span>
+        </div>
+      )}
+
       {/* Bottom HUD: Centered Compact Crimson-Gold Spellbook Bar + Bottom-Right Minimap */}
       {snapshot && displayWizard && (
         <div className="arena-bottom-hud">
@@ -1485,7 +1547,9 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                 <div className="arena-tooltip-head">
                   <strong>{hoveredHotbarSpell.name}</strong>
                   <span className="game-badge">{hoveredHotbarSpell.spellType} · Lv {hoveredHotbarSpell.tier}</span>
-                  {hoveredHotbarSpell.damage && (
+                  {hoveredCfg && hoveredCfg.damage > 0 && (hoveredCfg.archetype.startsWith('projectile') || hoveredCfg.archetype === 'personal-flash') ? (
+                    <span className="game-badge warn">Base {hoveredCfg.damage}{hoveredCfg.projectileCount > 1 && ` × ${hoveredCfg.projectileCount}`}</span>
+                  ) : hoveredHotbarSpell.damage && (
                     <span className="game-badge warn">{hoveredHotbarSpell.damage}</span>
                   )}
                   {hoveredHotbarSpell.healing && (
@@ -1494,8 +1558,11 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                 </div>
                 <p className="arena-tooltip-desc">{hoveredHotbarSpell.description}</p>
                 <div className="arena-tooltip-meta">
-                  <span>Uses: {hoveredHotbarSpell.charges}</span>
-                  <span>Cooldown: {hoveredHotbarSpell.cooldown}</span>
+                  <span>{settings.sandbox || hoveredCfg?.maxCharges === -1 ? 'Unlimited' : `${Math.max(0, (hoveredCfg?.maxCharges ?? 0) - (displayWizard.chargesUsed[hoveredHotbarSpell.id] ?? 0))} uses left`}</span>
+                  {!settings.sandbox && <span>Cooldown {hoveredCfg?.cooldownTurns} turns</span>}
+                  {!settings.sandbox && hoveredCfg && hoveredCfg.initialCooldown > 0 && (
+                    <span>Wait: Turn {hoveredCfg.initialCooldown + 1}+</span>
+                  )}
                   {hoveredCheck && !hoveredCheck.ok && hoveredCheck.reason && (
                     <span style={{ color: '#fca5a5', fontWeight: 700 }}>{hoveredCheck.reason}</span>
                   )}
@@ -1532,22 +1599,11 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                 <span>{activeWizard.name}&apos;s Turn...</span>
               </div>
             ) : canControlActive && snapshot.phase === 'aiming' ? (
-              (displaySpell?.spellType === 'Bomb' ||
-                (displaySpell?.spellType === 'Arrow' && !arrowTargetSet) ||
-                displaySpell?.spellType === 'Bolt' ||
-                altExtendActive) && (
                 <div className="arena-context-pill">
-                  {displaySpell?.spellType === 'Arrow' && !arrowTargetSet && (
-                    <span style={{ color: '#fb923c', fontWeight: 700 }}>
-                      Step 1: Click Target · Step 2: Hold LMB to Fire
-                    </span>
-                  )}
-                  {displaySpell?.spellType === 'Bolt' && (
-                    <span style={{ color: '#7dd3fc', fontWeight: 700 }}>
-                      Click to Fire Bolt Immediately
-                    </span>
-                  )}
-                  {displaySpell?.spellType === 'Bomb' && (
+                  <strong>{ability?.name ?? selectedCfg?.spell.name}</strong>
+                  <span>{hint}</span>
+                  {!selectedMinion && selectedCfg?.freeAction && <span className="arena-free">Free action</span>}
+                  {!selectedMinion && mode === 'projectile-bomb' && (
                     <div className="arena-fuse-pills" title="Bomb Fuse (Keys 1-5)">
                       <span>Bomb Fuse:</span>
                       {[1, 2, 3, 4, 5].map((sec) => (
@@ -1556,7 +1612,10 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                           type="button"
                           className={`opt-chip ${bombFuseSeconds === sec ? 'is-selected' : ''}`}
                           style={{ padding: '1px 6px', fontSize: '0.68rem' }}
-                          onClick={() => setBombFuseSeconds(sec)}
+                          onClick={() => {
+                            aimRef.current.bombFuseSeconds = sec;
+                            setBombFuseSeconds(sec);
+                          }}
                         >
                           {sec}s
                         </button>
@@ -1569,7 +1628,6 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                     </span>
                   )}
                 </div>
-              )
             ) : null}
 
             {/* Unit Switcher & Minion Cap Strip (C / N cycling) */}
@@ -1631,7 +1689,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                       }
                     >
                       {ab.name}
-                      {ab.damage > 0 ? ` (${ab.damage})` : ''}
+                      {ab.damage > 0 ? ` (${selectedMinion.isImp && ab.kind === 'self-destruct' ? selectedMinion.hp : ab.damage})` : ''}
                       {!unlocked ? ` [Lv${ab.minFamiliarLevel}]` : ''}
                     </button>
                   );
@@ -1664,12 +1722,12 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                     onMouseLeave={() => setHoveredFamiliar(false)}
                     title={`${activeBook.familiar.name} Lv ${displayWizard.familiarLevel} — Click to upgrade (-20 HP)`}
                   >
-                    <FamiliarSprite book={activeBook} size={26} />
+                    <FamiliarSprite book={activeBook} size={23} />
                     <span>Lv{displayWizard.familiarLevel}</span>
                   </button>
                 )}
 
-                {[...displayWizard.spellIds, ...displayWizard.familiarSpells].map((sid, idx) => {
+                {(snapshot.turnNumber === 0 ? ['arcane-gate'] : [...displayWizard.spellIds, ...displayWizard.familiarSpells]).map((sid, idx) => {
                   const spell = spellById.get(sid);
                   const cfg = engineRef.current?.combatById.get(sid);
                   if (!spell || !cfg) return null;
@@ -1684,12 +1742,15 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                       ? null
                       : Math.max(0, cfg.maxCharges - used);
                   const cd = displayWizard.cooldowns[sid] ?? 0;
-                  const isSelected = snapshot.selectedSpellId === sid;
+                  const initWait =
+                    !settings.sandbox &&
+                    cfg.initialCooldown > 0 &&
+                    snapshot.turnNumber > 0 &&
+                    snapshot.turnNumber <= cfg.initialCooldown
+                      ? cfg.initialCooldown - snapshot.turnNumber + 1
+                      : 0;
+                  const isSelected = canControlActive && snapshot.selectedSpellId === sid;
                   const keyLabel = idx < 9 ? `${idx + 1}` : idx === 9 ? '0' : null;
-                  const tier3Casts = !settings.sandbox && spell.tier === 3
-                    ? displayWizard.bookCastCounts[spell.bookId] ?? 0
-                    : null;
-
                   return (
                     <button
                       key={sid}
@@ -1697,6 +1758,9 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                       className={`arena-hotbar-btn ${isSelected ? 'is-selected' : ''} ${
                         !check.ok ? 'is-disabled' : ''
                       }`}
+                      aria-disabled={!check.ok || !canControlActive}
+                      aria-label={spell.name}
+                      aria-pressed={isSelected}
                       onClick={() => handleSelectSpell(sid)}
                       onMouseEnter={() => setHoveredHotbarSpell(spell)}
                       onMouseLeave={() => setHoveredHotbarSpell(null)}
@@ -1705,7 +1769,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                       <SpellSigilIcon
                         spell={spell}
                         accentColor={book?.accentColor ?? '#8b5cf6'}
-                        size={28}
+                        size={25}
                       />
                       {keyLabel && <span className="arena-hotbar-key">{keyLabel}</span>}
                       {remCharges !== null && (
@@ -1713,9 +1777,9 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                       )}
                       {cd > 0 ? (
                         <span className="hotbar-cd-overlay">{cd}t</span>
-                      ) : tier3Casts !== null && tier3Casts < 5 ? (
-                        <span className="hotbar-cd-overlay" style={{ fontSize: '0.58rem', color: '#fde047' }}>
-                          {tier3Casts}/5
+                      ) : initWait > 0 ? (
+                        <span className="hotbar-cd-overlay" style={{ fontSize: '0.62rem', color: '#93c5fd' }}>
+                          W{initWait}
                         </span>
                       ) : null}
                     </button>
@@ -1762,6 +1826,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           </div>
         </div>
       )}
+
+
 
       {/* Victory Overlay */}
       {snapshot?.phase === 'finished' && (
@@ -1885,6 +1951,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           </div>
         </div>
       )}
+
+
     </div>
   );
 };

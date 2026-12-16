@@ -15,6 +15,7 @@ const allSpells = spellsDb.books.flatMap((b) => b.spells);
 function makeSettings(overrides: Partial<MatchSettings> = {}): MatchSettings {
   return {
     ...DEFAULT_MATCH_SETTINGS,
+    shufflePlayers: false,
     seed: 555111,
     mapStyle: 'grassy-hills',
     armageddon: 'none',
@@ -66,6 +67,11 @@ describe('Phase 4: Complete 17 Books, 230 Spells & Elemental Damage Matrix', () 
       expect(w1.spellsCast).toBe(1);
 
       stepFrames(eng, 35);
+      for (let i = 35; i < 1000 && eng.phase !== 'aiming' && eng.phase !== 'finished'; i++) {
+        eng.stepAccumulated(FIXED_DT);
+      }
+      expect(['aiming', 'finished'], `Stuck after casting ${spell.id}`).toContain(eng.phase);
+      if (eng.phase !== 'finished') expect(eng.projectiles, spell.id).toHaveLength(0);
       for (const wiz of eng.wizards) {
         expect(Number.isFinite(wiz.x)).toBe(true);
         expect(Number.isFinite(wiz.y)).toBe(true);

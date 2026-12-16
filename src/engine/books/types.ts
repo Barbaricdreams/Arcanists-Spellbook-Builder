@@ -7,6 +7,7 @@ import type {
   ProjectileEntity,
   TowerEntity,
   TrapEntity,
+  VisualEffect,
   WizardEntity,
 } from '../../types/match';
 import type { Spell } from '../../types/spells';
@@ -48,13 +49,18 @@ export interface BookEngineContext {
   spellById: Map<string, Spell>;
   addTurnSeconds(delta: number): void;
   setWind(nextWind: number): void;
+  raiseWater(deltaPx: number): void;
   setArenaSeason(season: ArenaSeason): void;
   restoreLastTurnSnapshot(): boolean;
   endTurn(): void;
   nextId(prefix: string): string;
   nextRandom(): number;
+  vfxRandom(): number;
   spawnFloatingText(x: number, y: number, text: string, color: string): void;
   spawnBurst(x: number, y: number, color: string, count: number): void;
+  spawnElementalExplosion(x: number, y: number, radius: number, element: DamageElement): void;
+  spawnWaterSplash(x: number, y: number, color?: string): void;
+  pushVisualEffect(fx: VisualEffect): void;
   addLog(text: string, tone?: 'info' | 'damage' | 'heal' | 'warn' | 'victory'): void;
   applyExplosion(
     cx: number,

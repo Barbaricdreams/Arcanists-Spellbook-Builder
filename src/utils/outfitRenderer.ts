@@ -136,6 +136,8 @@ export interface DrawOutfitOptions {
   flying?: boolean;
   walking?: boolean;
   casting?: boolean;
+  hitFlash?: boolean;
+  chargeColor?: string;
   timeSec?: number;
 }
 
@@ -148,12 +150,20 @@ export function drawWizardOutfit(
   opts: DrawOutfitOptions = {}
 ): void {
   const outfit = outfitInput ?? DEFAULT_WIZARD_OUTFIT;
-  const scale = opts.scale ?? 1.12;
+  const scale = opts.scale ?? 1.18;
   const t = opts.timeSec ?? 0;
-  const walkBob = opts.walking ? Math.sin(t * 14) * 1.6 : 0;
-  const primary = opts.lichForm ? '#581c87' : outfit.primaryColor || opts.primaryFallback || '#38bdf8';
-  const secondary = opts.lichForm ? '#2e1065' : outfit.secondaryColor || '#1e1b4b';
-  const accent = outfit.accentColor || '#ffd447';
+  const walkBob = opts.walking ? Math.sin(t * 14) * 1.8 : 0;
+  const primary = opts.hitFlash
+    ? '#fca5a5'
+    : opts.lichForm
+      ? '#581c87'
+      : outfit.primaryColor || opts.primaryFallback || '#38bdf8';
+  const secondary = opts.hitFlash
+    ? '#ef4444'
+    : opts.lichForm
+      ? '#2e1065'
+      : outfit.secondaryColor || '#1e1b4b';
+  const accent = opts.chargeColor || outfit.accentColor || '#ffd447';
 
   ctx.save();
   ctx.translate(x, y + walkBob);

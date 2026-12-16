@@ -1,3 +1,5 @@
+import { advanceFlight, escapedSky, boltVelocity, launchVelocity, minionLaunch, traceMinionShot, traceShot, findUnitContact, MAX_FLIGHT_FRAMES } from './flight';
+import { isLevel3Unlocked } from '../utils/rules';
 import type { Spell, Spellbook } from '../types/spells';
 import type {
   DamageElement,
@@ -38,6 +40,7 @@ import { TerrainEngine } from './terrain';
 import { drawParallaxBackdrop } from './mapGenerators';
 import {
   ELEMENT_VFX,
+  drawAmbientWeather,
   drawArcanistsAimOverlay,
   drawEnhancedParticles,
   drawHazardsPortalsTraps,
@@ -62,6 +65,19 @@ import {
   stepBookProjectileEffects,
   type BookEngineContext,
 } from './books';
+import { spawnSnowShower, spawnVolcanoEruption, triggerStormCloudBolts } from './books/coreBooks';
+import {
+  spawnEnglishSummerRain,
+  spawnMaelstromEruption,
+  spawnRisingStarDrop,
+  triggerMorningSunBeam,
+} from './books/elementalBooks';
+import {
+  firePyramidBeam,
+  spawnSandstormWave,
+  spawnStarfireDrop,
+  spawnSupernovaWave,
+} from './books/expansionBooks';
 import {
   AIR_DRAG,
   FIXED_DT,
@@ -80,6 +96,8 @@ import {
   convertMinionToZombie,
   createMinionEntity,
   getMaxMinionCap,
+  getMinionSpec,
+  SUMMON_RADIUS,
   isMinionAbilityUnlocked,
 } from './minionCatalog';
 import {
@@ -115,9 +133,22 @@ interface PendingBoltVolley {
   spawnsAura: boolean;
   spawnsNapalm: boolean;
   color: string;
+  visualKind?: ProjectileEntity['visualKind'];
+  appliesBleed?: boolean;
+  lifestealRatio?: number;
+  spawnsNapalmCount?: number;
+  gravityScale?: number;
+  windScale?: number;
+  passesStaticShield?: boolean;
+  bounces?: number;
+  bounceDamageBonus?: number;
+  addsTerrainRadius?: number;
+  addsTerrainColor?: string;
+  stripsFlameShield?: boolean;
+  ignoresDeflectors?: boolean;
 }
 
-const BOLT_MUZZLE_SPEED = 14.5;
+
 
 export class MatchEngine {
   readonly settings: MatchSettings;
@@ -133,6 +164,7 @@ export class MatchEngine {
   private accumulator = 0;
   private boltVolleys: PendingBoltVolley[] = [];
   private abortedVolleyIds = new Set<string>();
+  private damageCapUsage = new Map<string, number>();
   private pendingFreeActionResolve = false;
   private moveInput: { dx: number; jump: 'none' | 'high' | 'long' } = { dx: 0, jump: 'none' };
   private cycleIndex = 0;
@@ -185,7 +217,7 @@ export class MatchEngine {
   wind = 0;
   waterY: number;
   winnerLabel: string | null = null;
-  selectedSpellId = 'arcane-gate';
+  selectedSpellId = '';
   selectedUnitId = '';
   selectedMinionAbilityId: string | null = null;
 
@@ -430,6 +462,8 @@ export class MatchEngine {
         bearFormTurns: 0,
         santaFormTurns: 0,
         apparitionTurns: 0,
+        retributionTurns: 0,
+        hitFlashFrames: 0,
         damageDealt: 0,
         spellsCast: 0,
         kills: 0,
@@ -660,6 +694,9 @@ export class MatchEngine {
       setWind: (nextWind: number) => {
         engine.wind = roundFix(Math.max(-0.12, Math.min(0.12, nextWind)));
       },
+      raiseWater: (deltaPx: number) => {
+        engine.waterY = Math.max(120, Math.round(engine.waterY - deltaPx));
+      },
       setArenaSeason: (season: ArenaSeason) => {
         engine.arenaSeason = season;
       },
@@ -667,8 +704,13 @@ export class MatchEngine {
       endTurn: () => engine.endTurn(),
       nextId: (prefix: string) => engine.nextId(prefix),
       nextRandom: () => engine.nextRandom(),
+      vfxRandom: () => engine.vfxRng(),
       spawnFloatingText: (x, y, text, color) => engine.spawnFloatingText(x, y, text, color),
       spawnBurst: (x, y, color, count) => engine.spawnBurst(x, y, color, count),
+      spawnElementalExplosion: (x, y, radius, element) =>
+        engine.spawnElementalExplosion(x, y, radius, element),
+      spawnWaterSplash: (x, y, color) => engine.spawnWaterSplash(x, y, color),
+      pushVisualEffect: (fx) => engine.visualEffects.push(fx),
       addLog: (text, tone) => engine.addLog(text, tone),
       applyExplosion: (cx, cy, r, dmg, kb, ownerId, el, pierce, igW, igM, sid, fresh, allowSelf) =>
         engine.applyExplosion(cx, cy, r, dmg, kb, ownerId, el, pierce, igW, igM, sid, fresh, allowSelf),
@@ -684,6 +726,9 @@ export class MatchEngine {
     const cfg = this.combatById.get(spellId);
     if (!spell || !cfg) return { ok: false, reason: 'Unknown spell' };
     if (!wizard.alive) return { ok: false, reason: 'Defeated' };
+    if (this.turnNumber !== 0 && !wizard.spellIds.includes(spellId) && !wizard.familiarSpells.includes(spellId)) {
+      return { ok: false, reason: 'Not equipped' };
+    }
     if (wizard.frozenTurns > 0) return { ok: false, reason: 'Frozen this turn' };
 
     if (this.turnNumber === 0 && (this.settings.ftt || this.settings.ntps) && spellId !== 'arcane-gate') {
@@ -701,25 +746,65 @@ export class MatchEngine {
 
     if (
       wizard.lichForm &&
-      spell.bookId !== 'arcane' &&
-      spell.bookId !== 'underdark'
+      ((spell.bookId !== 'arcane' && spell.bookId !== 'underdark') || cfg.archetype === 'tower')
     ) {
-      return { ok: false, reason: 'Lichdom restricts casting to Arcane & Underdark' };
+      return { ok: false, reason: 'Lichdom restricts casting to Arcane & Underdark (no Towers)' };
+    }
+
+    if (
+      wizard.shiningPowerActive &&
+      ((spell.bookId !== 'arcane' && spell.bookId !== 'overlight') || cfg.archetype === 'tower')
+    ) {
+      return {
+        ok: false,
+        reason: 'Shining Power restricts casting to Arcane & Overlight (no Towers)',
+      };
+    }
+
+    if (
+      wizard.apparitionTurns > 0 &&
+      spell.bookId !== 'arcane' &&
+      spell.bookId !== 'illusion'
+    ) {
+      return { ok: false, reason: 'Apparition restricts casting to Arcane & Illusion' };
+    }
+
+    if (
+      wizard.bearFormTurns > 0 &&
+      spell.bookId !== 'arcane' &&
+      spell.bookId !== 'wilds'
+    ) {
+      return { ok: false, reason: 'Bear Form restricts casting to Arcane & Wilds' };
+    }
+
+    if (wizard.entangled && spellId === 'arcane-gate') {
+      return { ok: false, reason: 'Entangled: Cannot use Arcane Gate' };
+    }
+
+    if (cfg.hpCost > 0 && wizard.hp <= cfg.hpCost) {
+      return { ok: false, reason: 'Insufficient HP' };
     }
 
     const cd = wizard.cooldowns[spellId] ?? 0;
     if (!this.settings.sandbox && cd > 0) return { ok: false, reason: `On cooldown (${cd}t)` };
+
+    if (
+      !this.settings.sandbox &&
+      cfg.initialCooldown > 0 &&
+      this.turnNumber > 0 &&
+      this.turnNumber <= cfg.initialCooldown
+    ) {
+      return { ok: false, reason: `Initial Wait: Unlocks Turn ${cfg.initialCooldown + 1}` };
+    }
 
     if (!this.settings.sandbox && cfg.maxCharges > 0) {
       const used = wizard.chargesUsed[spellId] ?? 0;
       if (used >= cfg.maxCharges) return { ok: false, reason: 'Out of charges' };
     }
 
-    if (!this.settings.sandbox && spell.tier === 3) {
-      const casts = wizard.bookCastCounts[spell.bookId] ?? 0;
-      if (casts < 5) {
-        return { ok: false, reason: `Needs ${5 - casts} more ${spell.bookId} casts (${casts}/5)` };
-      }
+    if (!this.settings.sandbox && !this.settings.randomSpellbooks && !this.settings.dynamicSpellbooks
+        && !isLevel3Unlocked(spell, wizard.spellIds, this.spellById)) {
+      return { ok: false, reason: 'Requires five lower-level spells from this book' };
     }
 
     return { ok: true };
@@ -807,8 +892,12 @@ export class MatchEngine {
   private selectFirstCastableSpell(): void {
     const w = this.getActiveWizard();
     if (!w) return;
-    if (this.canWizardCastSpell(w, this.selectedSpellId).ok) return;
+    if (this.turnNumber === 0) {
+      this.selectedSpellId = 'arcane-gate';
+      return;
+    }
     const allAvailable = [...w.spellIds, ...w.familiarSpells];
+    if (allAvailable.includes(this.selectedSpellId) && this.canWizardCastSpell(w, this.selectedSpellId).ok) return;
     const valid = allAvailable.find((id) => this.canWizardCastSpell(w, id).ok);
     this.selectedSpellId = valid ?? w.spellIds[0] ?? 'arcane-gate';
   }
@@ -1071,6 +1160,10 @@ export class MatchEngine {
     dx: number,
     jumpType: 'none' | 'short' | 'high' | 'long'
   ): void {
+    if (m.trappedInJar) {
+      this.spawnFloatingText(m.x, m.y - 20, 'Trapped in Jar!', '#7dd3fc');
+      return;
+    }
     const prevX = m.x;
     const prevY = m.y;
 
@@ -1078,7 +1171,11 @@ export class MatchEngine {
       m.facing = dx > 0 ? 1 : -1;
       const stepScale = m.flying ? m.speed / 3.4 : m.speed / 2.1;
       const candDx = dx * stepScale;
-      stepHorizontalWalk(m, candDx, this.terrain.width, (x, y) => this.terrain.isSolid(x, y));
+      if (m.canPhaseTerrain && m.ownerId === this.getActiveWizard()?.id) {
+        m.x = roundFix(Math.max(14, Math.min(this.terrain.width - 14, m.x + candDx)));
+      } else {
+        stepHorizontalWalk(m, candDx, this.terrain.width, (x, y) => this.terrain.isSolid(x, y));
+      }
     }
 
     const normalizedJump = jumpType === 'short' ? 'long' : jumpType;
@@ -1118,9 +1215,13 @@ export class MatchEngine {
     const normalizedJump = jumpType === 'short' ? 'long' : jumpType;
     const shelter = findShelteringTower(w, this.towers);
 
-    // Clock Tower rolling when wizard walks inside it
-    if (dx !== 0 && shelter && shelter.canRoll) {
-      rollClockTower(shelter, w, dx, this.terrain.width, (x, y) => this.terrain.isSolid(x, y));
+    // Authentic Arcanists 2 Tower Immobility:
+    // Walking rotates facing inside normal towers and only rolls Clock Towers; Jumping NEVER exits towers.
+    if (dx !== 0 && shelter) {
+      if (shelter.canRoll) {
+        rollClockTower(shelter, w, dx, this.terrain.width, (x, y) => this.terrain.isSolid(x, y));
+      }
+      w.facing = dx > 0 ? 1 : -1;
     } else if (dx !== 0 && !w.mountedOnId) {
       stepHorizontalWalk(w, dx, this.terrain.width, (x, y) => this.terrain.isSolid(x, y));
       // Check mounting onto friendly mountable minion
@@ -1144,13 +1245,31 @@ export class MatchEngine {
     this.propagateCarriedUnits(w.id, roundFix(w.x - prevX), roundFix(w.y - prevY));
 
     if (normalizedJump !== 'none') {
-      if (shelter) {
-        w.y = shelter.y - shelter.height / 2 - 14;
-        w.vx = w.facing * 2.5;
-        w.vy = -5.5;
-        w.grounded = false;
-        this.spawnFloatingText(w.x, w.y - 22, 'Exited Tower', '#fbbf24');
+      if (w.entangled) {
+        this.spawnFloatingText(w.x, w.y - 24, 'Entangled!', '#4ade80');
         return;
+      }
+      if (shelter) {
+        if (shelter.spellId === 'clock-tower') {
+          shelter.alive = false;
+          shelter.hp = 0;
+          this.spawnBurst(shelter.x, shelter.y, shelter.color, 16);
+          this.spawnFloatingText(shelter.x, shelter.y - 26, 'Clock Tower Shattered!', '#f59e0b');
+        } else if (shelter.spellId === 'macair') {
+          const dy = normalizedJump === 'high' ? -14 : 12;
+          const nextTowerY = Math.max(
+            42 + shelter.height / 2,
+            Math.min(this.waterY - shelter.height / 2 - 4, shelter.y + dy)
+          );
+          if (!this.terrain.isSolid(shelter.x, nextTowerY)) {
+            shelter.y = roundFix(nextTowerY);
+            w.y = roundFix(shelter.y + 4);
+            this.propagateCarriedUnits(w.id, 0, roundFix(w.y - prevY));
+          }
+          return;
+        } else {
+          return;
+        }
       }
 
       if (w.mountedOnId) {
@@ -1201,7 +1320,7 @@ export class MatchEngine {
   private upgradeFamiliarImpl(wizardId: string): boolean {
     const w = this.wizards.find((x) => x.id === wizardId);
     if (!w || !w.alive || this.phase !== 'aiming') return false;
-    if (!w.familiarBookId || w.familiarLevel >= 5) return false;
+    if (w !== this.getActiveWizard() || !w.familiarBookId || w.familiarLevel >= 5) return false;
     if (w.hp <= 20) return false;
 
     const book = this.bookById.get(w.familiarBookId);
@@ -1229,6 +1348,37 @@ export class MatchEngine {
     this.addLog(`${w.name} empowered ${book.familiar.name} to Lv ${w.familiarLevel} (-20 HP).`, 'heal');
     this.emitSnapshot();
     return true;
+  }
+
+  // Project the click onto a short summon radius and search upward for clear space.
+  // The preview and committed cast use the same positions, including partial groups.
+  summonPositions(w: WizardEntity, spell: Spell, targetX: number, targetY: number) {
+    const { radius } = getMinionSpec(spell.id, spell);
+    const slots = getMaxMinionCap(w) - this.minions.filter(m => m.alive && m.ownerId === w.id).length;
+    const requested = ['summon-imps', 'summon-pixies'].includes(spell.id) ? 3
+      : ['summon-elves', 'summon-water-trolls'].includes(spell.id) ? 2 : 1;
+    const count = Math.min(requested, slots);
+    const dx = targetX - w.x, dy = targetY - w.y;
+    const dist = Math.hypot(dx, dy);
+    const dir = Math.abs(dx) < 1 ? w.facing : Math.sign(dx);
+    const spacing = Math.max(24, 2 * radius + 2);
+    const halfGroup = (count - 1) * spacing / 2;
+    const scale = Math.min(1, (SUMMON_RADIUS - halfGroup) / Math.max(1, dist));
+    const margin = radius + 2 + halfGroup;
+    const center = Math.max(margin, Math.min(this.terrain.width - margin,
+      w.x + (dist < 28 ? dir * (34 + halfGroup) : dx * scale)));
+    const positions = [];
+    for (let i = 0; i < count; i++) {
+      const x = roundFix(center + dir * (i * spacing - halfGroup));
+      let y = Math.max(radius, Math.min(this.waterY - radius - 2, w.y + (dist < 28 ? -12 : dy * scale)));
+      const blocked = () => this.terrain.isSolid(x, y + radius - 1) || this.terrain.isSolid(x, y)
+        || this.terrain.isSolid(x, y - radius) || this.terrain.isSolid(x - radius, y)
+        || this.terrain.isSolid(x + radius, y) || Math.hypot(x - w.x, y - w.y) < radius + 13;
+      while (y > radius && blocked()) y--;
+      if (blocked() || y < radius || Math.hypot(x - w.x, y - w.y) > SUMMON_RADIUS + 0.01) return [];
+      positions.push({ x, y: roundFix(y), radius });
+    }
+    return positions;
   }
 
   castSpell(
@@ -1271,6 +1421,8 @@ export class MatchEngine {
     const w = this.wizards.find((x) => x.id === wizardId);
     if (!w || !w.alive || this.phase !== 'aiming') return false;
     if (this.turnDelayRemaining > 0) return false;
+    if (this.getActiveWizard()?.id !== wizardId) return false;
+    if (![angleRad, power, targetX, targetY, options?.fuseSeconds ?? 5].every(Number.isFinite)) return false;
     const check = this.canWizardCastSpell(w, spellId);
     if (!check.ok) return false;
 
@@ -1289,12 +1441,17 @@ export class MatchEngine {
       }
     }
 
+    const summons = cfg.archetype === 'minion' ? this.summonPositions(w, spell, targetX, targetY) : [];
     if (cfg.archetype === 'minion') {
       const activeCount = this.minions.filter((m) => m.alive && m.ownerId === w.id).length;
       const cap = getMaxMinionCap(w);
       if (activeCount >= cap) {
         this.spawnFloatingText(w.x, w.y - 32, `Minion Cap (${activeCount}/${cap})!`, '#fb7185');
         this.addLog(`${w.name} is at the ${cap}-minion cap.`, 'warn');
+        return false;
+      }
+      if (!summons.length) {
+        this.spawnFloatingText(w.x, w.y - 36, 'No summoning space', '#fb7185');
         return false;
       }
     }
@@ -1317,15 +1474,18 @@ export class MatchEngine {
     w.spellsCast += 1;
     if (!(this.turnNumber === 0 && (this.settings.ftt || this.settings.ntps))) {
       w.chargesUsed[spellId] = (w.chargesUsed[spellId] ?? 0) + 1;
-      if (cfg.cooldownTurns > 0) {
+      if (!this.settings.sandbox && cfg.cooldownTurns > 0) {
         w.cooldowns[spellId] = cfg.cooldownTurns + 1;
       }
     }
     w.bookCastCounts[spell.bookId] = (w.bookCastCounts[spell.bookId] ?? 0) + 1;
 
-    // Break invuln if casting another spell
+    // Break invuln / fusion if casting another spell
     if (w.invulnTurns > 0 && spellId !== 'invulnerability-shield') {
       w.invulnTurns = 0;
+    }
+    if ((w.fusionTurns ?? 0) > 0 && spellId !== 'fusion') {
+      w.fusionTurns = 0;
     }
 
     // HP cost (Blood spells)
@@ -1337,7 +1497,7 @@ export class MatchEngine {
     const book = this.bookById.get(spell.bookId);
     const accent = book?.accentColor ?? '#38bdf8';
 
-    // Apply Familiar & Energiser bonuses
+    // Apply Familiar & Energiser & scaling bonuses
     let bonusDmg = 0;
     if (spell.bookId === 'flame' && w.familiarBookId === 'flame') {
       bonusDmg += Math.round(cfg.damage * (0.1 * w.familiarLevel));
@@ -1348,9 +1508,26 @@ export class MatchEngine {
     if (spellId === 'shining-bolt' && w.familiarBookId === 'overlight') {
       bonusDmg += w.familiarLevel * 2;
     }
+    if (spellId === 'enchanted-axes') {
+      if (w.lastAxeCastTurn === undefined) {
+        w.lastAxeCastTurn = this.turnNumber;
+      } else {
+        bonusDmg += Math.max(0, (this.turnNumber - w.lastAxeCastTurn) * 2);
+      }
+    }
+    if (spellId === 'verdant-javelin') {
+      const prevCasts = w.javelinCasts ?? 0;
+      bonusDmg += prevCasts * 7;
+      w.javelinCasts = prevCasts + 1;
+    }
 
+    const charged = ['projectile-ball', 'projectile-arrow', 'projectile-bomb'].includes(cfg.archetype);
+    const shotDetails = this.settings.sandbox && charged
+      ? ` · ${Math.round(Math.max(8, Math.min(100, power)))}% · ${Math.round(-angleRad * 180 / Math.PI)}°`
+        + (cfg.archetype === 'projectile-bomb' ? ` · ${fuseSeconds}s fuse` : '')
+      : '';
     this.addLog(
-      `${w.name} cast ${spell.name}${cfg.freeAction ? ' (Free Action)' : ''}!`,
+      `${w.name} cast ${spell.name}${cfg.freeAction ? ' (Free Action)' : ''}!${shotDetails}`,
       'info'
     );
 
@@ -1399,10 +1576,20 @@ export class MatchEngine {
         ? 1
         : 0;
 
+    if (spell.bookId === 'storm') {
+      for (const h of this.hazards) {
+        if (h.kind === 'static-orb' && h.ownerId === w.id && h.turnsRemaining > 0) {
+          h.turnsRemaining = h.maxTurns;
+        }
+      }
+    }
+
     // Execute by archetype
     switch (cfg.archetype) {
       case 'projectile-bolt': {
         w.lastShot = { angleRad, power: 100, spellId };
+        const stormExtraBolt =
+          spellId === 'thunder-shock' && w.familiarBookId === 'storm' ? w.familiarLevel : 0;
         const volleyId = this.nextId('volley');
         this.boltVolleys.push({
           volleyId,
@@ -1411,7 +1598,7 @@ export class MatchEngine {
           name: spell.name,
           angleRad,
           altExtend,
-          remaining: cfg.projectileCount + flameExtraProj,
+          remaining: cfg.projectileCount + flameExtraProj + stormExtraBolt,
           intervalFrames: cfg.boltIntervalFrames,
           timer: 0,
           damage: cfg.damage + bonusDmg,
@@ -1423,7 +1610,20 @@ export class MatchEngine {
           raisesUndead: cfg.raisesUndead,
           spawnsAura: cfg.spawnsAura,
           spawnsNapalm: cfg.spawnsNapalm,
+          spawnsNapalmCount: spellId === 'napalm' ? 1 : 0,
+          gravityScale: cfg.gravityScale,
+          windScale: cfg.windScale,
+          passesStaticShield: cfg.passesStaticShield,
+          bounces: cfg.bounces,
+          bounceDamageBonus: cfg.bounceDamageBonus,
+          addsTerrainRadius: cfg.addsTerrainRadius,
+          addsTerrainColor: cfg.addsTerrainColor,
+          stripsFlameShield: cfg.stripsFlameShield,
+          ignoresDeflectors: cfg.ignoresDeflectors,
           color: accent,
+          visualKind: cfg.visualKind,
+          appliesBleed: cfg.appliesBleed,
+          lifestealRatio: cfg.lifestealRatio,
         });
         this.pendingFreeActionResolve = cfg.freeAction;
         this.emitSound({ type: 'launch', element: cfg.element });
@@ -1440,15 +1640,19 @@ export class MatchEngine {
         const origin = computeSpellOrigin(w.x, w.y, angleRad, altExtend, (x, y) =>
           this.terrain.isSolid(x, y)
         );
+        const shelter = findShelteringTower(w, this.towers);
         const bombFuseFrames =
           cfg.archetype === 'projectile-bomb' ? fuseSeconds * 60 : cfg.fuseFrames;
 
+        const frostArrowBonus =
+          spellId === 'frost-arrow' && w.familiarBookId === 'frost' ? w.familiarLevel * 5 : 0;
+        const baseProjDamage =
+          spellId === 'disruption' && this.turnNumber <= 1
+            ? Math.round((cfg.damage + bonusDmg) * 0.5)
+            : cfg.damage + bonusDmg + frostArrowBonus;
+        const magmaCapGroup = spellId === 'magma-bomb' ? this.nextId('magma-cap') : undefined;
         for (let i = 0; i < cfg.projectileCount; i++) {
-          const spread =
-            cfg.projectileCount > 1 ? (i - (cfg.projectileCount - 1) / 2) * 0.08 : 0;
-          const a = angleRad + spread;
-          const vx = roundFix(Math.cos(a) * speed);
-          const vy = roundFix(Math.sin(a) * speed);
+          const { vx, vy } = launchVelocity(angleRad, clampedPower, i, cfg.projectileCount);
           const isArrow = cfg.archetype === 'projectile-arrow';
           this.projectiles.push({
             id: this.nextId(`proj-${i}`),
@@ -1459,10 +1663,10 @@ export class MatchEngine {
             y: origin.y,
             vx,
             vy,
-            radius: isArrow ? 5 : 6,
+            radius: spellId === 'mega-boulder' ? 11 : isArrow ? 5 : 6,
             gravityScale: cfg.gravityScale,
             windScale: cfg.windScale,
-            damage: cfg.damage + bonusDmg,
+            damage: baseProjDamage,
             healing: cfg.healing,
             blastRadius: cfg.blastRadius,
             knockback: cfg.knockback,
@@ -1471,13 +1675,51 @@ export class MatchEngine {
             fuseFrames: bombFuseFrames,
             homingStrength: cfg.homingStrength,
             clusterCount: cfg.clusterCount,
+            clusterSpellKind: cfg.clusterSpellKind,
             clusterChildRadius: 20,
-            clusterChildDamage: 16,
+            clusterChildDamage:
+              spellId === 'magma-bomb'
+                ? 25 + Math.round(bonusDmg * 0.5)
+                : spellId === 'scatter-rock' || spellId === 'frost-arrow'
+                  ? 5
+                  : spellId === 'ice-ball'
+                    ? 5
+                    : spellId === 'ice-bomb' || spellId === 'comet'
+                      ? 40
+                      : spellId === 'disruption'
+                        ? 20
+                        : cfg.clusterSpellKind === 'sand'
+                          ? 15
+                          : 16,
             pierceShield: cfg.pierceShield,
             isMud: cfg.isMud,
             raisesUndead: cfg.raisesUndead,
             spawnsAura: cfg.spawnsAura,
-            spawnsNapalm: cfg.spawnsNapalm,
+            spawnsNapalm: cfg.spawnsNapalm || spellId === 'napalm-bomb',
+            spawnsNapalmCount: spellId === 'napalm-bomb' ? 15 : 0,
+            damageCapGroup: magmaCapGroup,
+            damageCapMax: magmaCapGroup ? 125 : undefined,
+            noTerrainDamage: cfg.noTerrainDamage,
+            detonateAtApex: cfg.detonateAtApex,
+            isSnow: cfg.isSnow,
+            passesStaticShield: cfg.passesStaticShield,
+            conductorRod: cfg.conductorRod,
+            piercesTerrainCount: cfg.piercesTerrainCount,
+            appliesEntangle: cfg.appliesEntangle,
+            spawnsThornMine: cfg.spawnsThornMine,
+            spawnsVineRing: cfg.spawnsVineRing,
+            isHydrationOrb: cfg.isHydrationOrb,
+            isWaterBall: cfg.isWaterBall,
+            spawnsStaticField: cfg.spawnsStaticField,
+            stripsFlameShield: cfg.stripsFlameShield,
+            isCallingBell: cfg.isCallingBell,
+            solidifiesOnStop: cfg.solidifiesOnStop,
+            doubleTowerDmg: cfg.doubleTowerDmg,
+            spawnsBeeOnImpact: cfg.spawnsBeeOnImpact,
+            appliesStun: cfg.appliesStun,
+            appliesFleshWound: cfg.appliesFleshWound,
+            appliesInfection: cfg.appliesInfection,
+            exitingTowerId: shelter?.id,
             color: accent,
             ageFrames: 0,
             trail: [],
@@ -1489,6 +1731,26 @@ export class MatchEngine {
             arrowSpeed: isArrow ? Math.max(9, speed) : undefined,
             isFreshWater: cfg.isFreshWater,
             whisperPhaseFrames: cfg.special === 'whisper' ? 10 : 0,
+            bounceExplodes: cfg.bounceExplodes,
+            addsTerrainRadius: cfg.addsTerrainRadius,
+            addsTerrainColor: cfg.addsTerrainColor,
+            lifestealRatio: cfg.lifestealRatio,
+            pullInward: cfg.pullInward,
+            shedsGearsEvery: cfg.shedsGearsEvery,
+            distanceDamageScale: cfg.distanceDamageScale,
+            bounceDamageBonus: cfg.bounceDamageBonus,
+            appliesBleed: cfg.appliesBleed,
+            appliesFreeze: cfg.appliesFreeze,
+            spawnsMinionSpellId: cfg.spawnsMinionSpellId,
+            spawnsTreeOnImpact: cfg.spawnsTreeOnImpact,
+            ignoresDeflectors: cfg.ignoresDeflectors,
+            appliesCollisionCourse: cfg.appliesCollisionCourse,
+            appliesGravityTurns: cfg.appliesGravityTurns,
+            appliesGravityWell: cfg.appliesGravityWell,
+            spawnsDelayedDarkMatter: cfg.spawnsDelayedDarkMatter,
+            startX: origin.x,
+            startY: origin.y,
+            visualKind: cfg.visualKind,
           });
         }
         this.pendingFreeActionResolve = cfg.freeAction;
@@ -1645,9 +1907,9 @@ export class MatchEngine {
               y: 12 - i * 24,
               vx: 0,
               vy: 9.5,
-              radius: 7,
+              radius: spellId === 'meteor' || spellId === 'comet' ? 11 : 7,
               gravityScale: 0.4,
-              windScale: 0,
+              windScale: 0.12,
               damage: cfg.damage + bonusDmg,
               healing: 0,
               blastRadius: cfg.blastRadius,
@@ -1656,14 +1918,17 @@ export class MatchEngine {
               bouncesLeft: 0,
               fuseFrames: 0,
               homingStrength: 0,
-              clusterCount: 0,
+              clusterCount: cfg.clusterCount,
+              clusterSpellKind: cfg.clusterSpellKind,
               clusterChildRadius: 18,
-              clusterChildDamage: 14,
+              clusterChildDamage: spellId === 'comet' ? 40 : spellId === 'meteor' ? 5 : 14,
               pierceShield: cfg.pierceShield,
               isMud: false,
               raisesUndead: false,
               spawnsAura: false,
               spawnsNapalm: spellId === 'meteor-shower',
+              piercesTerrainCount: cfg.piercesTerrainCount,
+              visualKind: cfg.visualKind,
               color: accent,
               ageFrames: 0,
               trail: [],
@@ -1680,20 +1945,25 @@ export class MatchEngine {
         if (cfg.special === 'invuln') {
           w.invulnTurns = 3;
           this.spawnFloatingText(w.x, w.y - 26, 'Invulnerable (3t)', '#fef08a');
+        } else if (spellId === 'flame-shield') {
+          w.flameShieldTurns = 5;
+          w.flameShieldSuppressed = false;
+          this.spawnFloatingText(w.x, w.y - 26, 'Flame Shield (5t)', '#fb923c');
         } else {
           w.shield = Math.min(150, w.shield + Math.max(40, cfg.shieldAmount));
-          if (spellId === 'flame-shield') w.flameShieldTurns = 3;
           if (spellId === 'wind-shield') w.windShieldTurns = 3;
           if (spellId === 'arcane-zero-shield') w.zeroShieldTurns = 3;
           this.spawnFloatingText(w.x, w.y - 26, `+${Math.max(40, cfg.shieldAmount)} Shield`, '#60a5fa');
         }
-        this.spawnBurst(w.x, w.y, '#60a5fa', 16);
+        const shieldVfxCol =
+          spellId === 'flame-shield' ? '#fb923c' : w.invulnTurns > 0 ? '#fef08a' : '#60a5fa';
+        this.spawnBurst(w.x, w.y, shieldVfxCol, 16);
         this.visualEffects.push({
           kind: 'nova',
           x: w.x,
           y: w.y,
           radius: 36,
-          color: w.invulnTurns > 0 ? '#fef08a' : '#60a5fa',
+          color: shieldVfxCol,
           secondaryColor: '#ffffff',
           life: 20,
           maxLife: 20,
@@ -1708,19 +1978,21 @@ export class MatchEngine {
         const reach = cfg.archetype === 'personal-melee' ? (altExtend ? 38 : 22) : altExtend ? 28 : 0;
         const bx = w.x + Math.cos(angleRad) * reach;
         const by = w.y + Math.sin(angleRad) * reach;
-        if (cfg.special === 'imp-detonate') {
-          const imps = this.minions.filter((m) => m.alive && m.ownerId === w.id && m.isImp);
-          for (const imp of imps) {
-            imp.alive = false;
-            this.applyExplosion(imp.x, imp.y, 48, 22 + Math.round(imp.hp * 0.3), 7, w.id, 'arcane', false);
-            this.spawnElementalExplosion(imp.x, imp.y, 48, 'arcane');
-          }
-          if (imps.length === 0) {
-            this.applyExplosion(bx, by, 84, 24, 9, w.id, 'arcane', false);
-          }
-        } else {
-          this.applyExplosion(bx, by, cfg.blastRadius, cfg.damage + bonusDmg, cfg.knockback, w.id, cfg.element, false, w.id);
-        }
+        this.applyExplosion(
+          bx,
+          by,
+          cfg.blastRadius,
+          cfg.damage + bonusDmg,
+          cfg.pullInward ? -Math.abs(cfg.knockback || 6) : cfg.knockback,
+          w.id,
+          cfg.element,
+          false,
+          w.id,
+          undefined,
+          spellId,
+          undefined, undefined, undefined, undefined,
+          Boolean(findShelteringTower(w, this.towers)) || cfg.noTerrainDamage
+        );
         this.spawnElementalExplosion(bx, by, Math.max(44, cfg.blastRadius || 48), cfg.element);
         finishInstantCast();
         break;
@@ -1734,15 +2006,29 @@ export class MatchEngine {
           }
           this.spawnFloatingText(w.x, w.y - 26, 'Energised!', '#a78bfa');
         } else if (cfg.special === 'dark-defences') {
-          const owned = this.minions.filter((m) => m.alive && m.ownerId === w.id);
+          const owned = this.minions.filter(
+            (m) => m.alive && m.ownerId === w.id && m.spellId !== 'summon-kraken'
+          );
+          let needed = Math.max(0, w.maxHp - w.hp);
           let drained = 0;
           for (const m of owned) {
-            drained += m.hp;
-            m.alive = false;
+            if (needed <= 0) break;
+            const take = Math.min(m.hp, needed);
+            m.hp -= take;
+            drained += take;
+            needed -= take;
+            if (m.hp <= 0) {
+              m.hp = 0;
+              m.alive = false;
+            }
           }
-          const healAmt = Math.min(w.maxHp - w.hp, drained > 0 ? drained : 45);
-          w.hp += healAmt;
-          this.spawnFloatingText(w.x, w.y - 26, `+${healAmt} HP`, '#4ade80');
+          if (drained > 0) {
+            w.hp = Math.min(w.maxHp, w.hp + drained);
+            this.spawnFloatingText(w.x, w.y - 26, `+${drained} Dark Def`, '#a855f7');
+          } else {
+            this.spawnFloatingText(w.x, w.y - 26, 'Dark Defences!', '#a855f7');
+          }
+          w.darkDefencesActive = true;
         } else {
           w.hp = Math.min(w.maxHp, w.hp + 25);
           this.spawnFloatingText(w.x, w.y - 26, `+25 HP`, '#4ade80');
@@ -1754,11 +2040,11 @@ export class MatchEngine {
       case 'personal-transform': {
         if (cfg.special === 'lichdom') {
           w.lichForm = true;
-          w.shield += 35;
           this.spawnFloatingText(w.x, w.y - 26, 'LICHDOM!', '#c084fc');
           this.addLog(`${w.name} transformed into an Undead Lich!`, 'warn');
         } else {
           w.flying = true;
+          w.flightExpiresAtTurnEnd = false;
           this.spawnFloatingText(w.x, w.y - 26, 'Flight Unlocked!', '#7dd3fc');
         }
         this.spawnBurst(w.x, w.y, accent, 20);
@@ -1769,32 +2055,33 @@ export class MatchEngine {
       case 'tower': {
         const tower = createTowerEntity(this.nextId('twr'), w, spellId, spell, accent);
         this.towers.push(tower);
+        this.absorbNearbyGlyphsForTower(tower);
+        if (tower.spellId === 'ice-castle' && tower.y + tower.height / 2 >= this.waterY - 6) {
+          this.terrain.addTerrainRect(tower.x, this.waterY - 2, 48, 12, '#bae6fd');
+          tower.hp = Math.max(1, tower.hp - 5);
+        }
         this.spawnFloatingText(w.x, w.y - 36, `${tower.name} (${tower.hp} HP)`, accent);
         finishInstantCast();
         break;
       }
 
       case 'minion': {
-        const requested = spellId === 'summon-imps' || spellId === 'summon-pixies' ? 3 : 1;
-        const activeCount = this.minions.filter((m) => m.alive && m.ownerId === w.id).length;
-        const remainingSlots = Math.max(1, getMaxMinionCap(w) - activeCount);
-        const count = Math.min(requested, remainingSlots);
         let summonedName = spell.name.replace(/^Summon\s+/i, '');
-        for (let i = 0; i < count; i++) {
-          const mx = Math.max(24, Math.min(this.terrain.width - 24, w.x + w.facing * (34 + i * 24)));
+        for (const [i, pos] of summons.entries()) {
           const minion = createMinionEntity(
             this.nextId(`min-${i}`),
             w,
             spellId,
             spell,
-            mx,
-            w.y - 12,
+            pos.x,
+            pos.y,
             accent
           );
           if (w.arcaneMonster && spellId === 'summon-imps') {
             minion.hp = ARCANE_MONSTER_IMP_HP;
             minion.maxHp = ARCANE_MONSTER_IMP_HP;
           }
+          this.spawnBurst(pos.x, pos.y, accent, 12);
           summonedName = minion.name;
           this.minions.push(minion);
         }
@@ -1807,17 +2094,27 @@ export class MatchEngine {
         if (cfg.special === 'quake') {
           for (const twr of this.towers) {
             if (twr.alive && !twr.quakeImmune) {
-              twr.hp -= 45;
-              if (twr.hp <= 0) twr.alive = false;
+              const res = applyTowerDamage(twr, 50, 'stone');
+              if (res.damageDealt > 0) {
+                this.spawnFloatingText(twr.x, twr.y - 28, `-${res.damageDealt} Quake`, '#fb923c');
+              }
             }
           }
           for (const wiz of this.wizards) {
-            if (wiz.alive) {
-              wiz.vy = -4.5;
+            if (wiz.alive && !findShelteringTower(wiz, this.towers)) {
+              wiz.vx = roundFix(wiz.vx + (this.rng() - 0.5) * 6.5);
+              wiz.vy = -6.2;
               wiz.grounded = false;
-              this.damageWizard(wiz, 18, w.id, 'stone', false);
             }
           }
+          for (const m of this.minions) {
+            if (m.alive) {
+              m.vx = roundFix(m.vx + (this.rng() - 0.5) * 5.5);
+              m.vy = -5.4;
+              m.grounded = false;
+            }
+          }
+          this.spawnFloatingText(w.x, w.y - 36, 'QUAKE!', '#d97706');
         } else if (cfg.special === 'swallowing-pit') {
           for (const m of this.minions) {
             if (m.alive && !m.undead) {
@@ -1903,9 +2200,10 @@ export class MatchEngine {
     const m = this.minions.find(
       (x) => x.alive && x.ownerId === owner.id && x.id === minionId
     );
-    if (!m || m.actedThisTurn) return false;
+    if (!m || m.actedThisTurn || m.trappedInJar) return false;
 
-    const ab = m.abilities.find((a) => a.id === abilityId) ?? m.abilities[0];
+    if (![angleRad, power, targetX, targetY].every(Number.isFinite)) return false;
+    const ab = m.abilities.find((a) => a.id === abilityId);
     if (!ab || !isMinionAbilityUnlocked(ab, owner)) return false;
 
     m.actedThisTurn = true;
@@ -1919,8 +2217,10 @@ export class MatchEngine {
           if (rider) this.dismountRider(rider);
         }
         // Self-destruct affects owner too if adjacent!
-        this.applyExplosion(m.x, m.y, ab.blastRadius, ab.damage, ab.knockback, owner.id, ab.element, false);
-        this.spawnBurst(m.x, m.y, m.color, 22);
+        const damage = m.isImp ? m.hp : ab.damage;
+        this.applyExplosion(m.x, m.y, ab.blastRadius, damage, ab.knockback, owner.id,
+          ab.element, false, undefined, undefined, m.spellId, false, m.isImp);
+        this.spawnElementalExplosion(m.x, m.y, ab.blastRadius, ab.element);
         break;
       }
       case 'melee':
@@ -1955,8 +2255,15 @@ export class MatchEngine {
         break;
       }
       case 'teleport-owner': {
-        const cx = Math.max(24, Math.min(this.terrain.width - 24, targetX));
-        const cy = Math.max(24, Math.min(this.waterY - 22, targetY));
+        const selfSacrifice = m.spellId === 'summon-pixies' || m.spellId === 'recall-device';
+        const destX = selfSacrifice ? m.x : targetX;
+        const destY = selfSacrifice ? m.y : targetY;
+        const cx = Math.max(24, Math.min(this.terrain.width - 24, destX));
+        const cy = Math.max(24, Math.min(this.waterY - 22, destY));
+        if (selfSacrifice) {
+          m.hp = 0;
+          m.alive = false;
+        }
         if (owner.mountedOnId) this.dismountRider(owner);
         this.spawnBurst(owner.x, owner.y, '#38bdf8', 14);
         owner.x = cx;
@@ -1969,6 +2276,12 @@ export class MatchEngine {
         break;
       }
       case 'heal': {
+        if (ab.id === 'stone-form') {
+          m.maxHp = Math.min(100, Math.max(m.maxHp, m.hp + 25));
+          m.hp = Math.min(100, m.hp + 25);
+          this.spawnFloatingText(m.x, m.y - 22, 'Stone Form (+25)', '#fb7185');
+          break;
+        }
         const healVal = ab.healing ?? 25;
         for (const wiz of this.wizards) {
           if (wiz.alive && wiz.team === owner.team && Math.hypot(wiz.x - m.x, wiz.y - m.y) <= ab.blastRadius + 24) {
@@ -1980,21 +2293,11 @@ export class MatchEngine {
         break;
       }
       case 'projectile': {
-        const speed = (Math.max(18, Math.min(100, power)) / 100) * MAX_LAUNCH_SPEED;
-        const ox = m.x + Math.cos(angleRad) * (m.radius + 8);
-        const oy = m.y + Math.sin(angleRad) * (m.radius + 8);
         this.projectiles.push({
           id: this.nextId('mproj'),
-          ownerId: owner.id,
+          ...minionLaunch(m, angleRad, power),
           spellId: m.spellId,
           name: ab.name,
-          x: ox,
-          y: oy,
-          vx: roundFix(Math.cos(angleRad) * speed),
-          vy: roundFix(Math.sin(angleRad) * speed),
-          radius: 5,
-          gravityScale: 0.9,
-          windScale: 0.35,
           damage: ab.damage,
           healing: 0,
           blastRadius: ab.blastRadius,
@@ -2010,7 +2313,8 @@ export class MatchEngine {
           isMud: false,
           raisesUndead: false,
           spawnsAura: false,
-          spawnsNapalm: false,
+          spawnsNapalm: ab.id === 'flame-breath',
+          spawnsNapalmCount: ab.id === 'flame-breath' ? 15 : 0,
           color: m.color,
           ageFrames: 0,
           trail: [],
@@ -2040,7 +2344,8 @@ export class MatchEngine {
           isMud: false,
           raisesUndead: false,
           spawnsAura: false,
-          spawnsNapalm: false,
+          spawnsNapalm: ab.id === 'flame-breath',
+          spawnsNapalmCount: ab.id === 'flame-breath' ? 15 : 0,
           color: m.color,
         });
         this.pendingFreeActionResolve = true;
@@ -2065,6 +2370,21 @@ export class MatchEngine {
       }
     }
     return best;
+  }
+
+  private absorbNearbyGlyphsForTower(tower: TowerEntity): void {
+    if (!tower.alive || !tower.arcaneAbsorb) return;
+    for (const trap of this.traps) {
+      if (!trap.alive) continue;
+      if (trap.kind !== 'arcane-glyph' && trap.kind !== 'arcane-sigil') continue;
+      if (Math.hypot(trap.x - tower.x, trap.y - tower.y) <= 68 && tower.hp < tower.maxHp) {
+        trap.alive = false;
+        const gain = Math.min(tower.maxHp - tower.hp, 10);
+        tower.hp += gain;
+        this.spawnBurst(trap.x, trap.y, '#c084fc', 8);
+        this.spawnFloatingText(tower.x, tower.y - 34, `+${gain} Glyph`, '#c084fc');
+      }
+    }
   }
 
   stepFrame(dtSeconds: number): void {
@@ -2095,34 +2415,36 @@ export class MatchEngine {
     const originMinion = v.originMinionId
       ? this.minions.find((m) => m.id === v.originMinionId && m.alive)
       : undefined;
-    const origin = originMinion
-      ? {
-          x: roundFix(originMinion.x + Math.cos(v.angleRad) * (originMinion.radius + 8)),
-          y: roundFix(originMinion.y + Math.sin(v.angleRad) * (originMinion.radius + 8)),
-        }
-      : computeSpellOrigin(caster.x, caster.y, v.angleRad, v.altExtend, (x, y) =>
-          this.terrain.isSolid(x, y)
-        );
+    if (v.originMinionId && !originMinion) return;
+    const boltShelter = originMinion ? null : findShelteringTower(caster, this.towers);
+    const isNapalmStream = v.spellId === 'napalm';
     const boltIdx = v.remaining;
-    const jitterAngle = v.angleRad + ((boltIdx % 3) - 1) * 0.015;
+    const launch = originMinion ? minionLaunch(originMinion, v.angleRad, 100, boltIdx) : {
+      ...computeSpellOrigin(caster.x, caster.y, v.angleRad, v.altExtend, (x, y) => this.terrain.isSolid(x, y)),
+      ...boltVelocity(v.spellId, v.angleRad, boltIdx),
+      ownerId: v.ownerId,
+      radius: isNapalmStream ? 5 : 4,
+      gravityScale: v.gravityScale ?? (isNapalmStream ? 0.55 : 0),
+      windScale: v.windScale ?? (isNapalmStream ? 0.15 : 0.05),
+    };
     this.projectiles.push({
       id: this.nextId(`bolt-${boltIdx}`),
-      ownerId: v.ownerId,
       spellId: v.spellId,
       name: v.name,
-      x: origin.x,
-      y: origin.y,
-      vx: roundFix(Math.cos(jitterAngle) * BOLT_MUZZLE_SPEED),
-      vy: roundFix(Math.sin(jitterAngle) * BOLT_MUZZLE_SPEED),
-      radius: 4,
-      gravityScale: 0.12,
-      windScale: 0.05,
+      ...launch,
+      passesStaticShield: v.passesStaticShield,
+      stripsFlameShield: v.stripsFlameShield,
+      ignoresDeflectors: v.ignoresDeflectors,
+      exitingTowerId: boltShelter?.id,
       damage: v.damage,
       healing: 0,
       blastRadius: v.blastRadius,
       knockback: v.knockback,
       element: v.element,
-      bouncesLeft: 0,
+      bouncesLeft: v.bounces ?? 0,
+      bounceDamageBonus: v.bounceDamageBonus,
+      addsTerrainRadius: v.addsTerrainRadius,
+      addsTerrainColor: v.addsTerrainColor,
       fuseFrames: 0,
       homingStrength: 0,
       clusterCount: 0,
@@ -2133,19 +2455,23 @@ export class MatchEngine {
       raisesUndead: v.raisesUndead,
       spawnsAura: v.spawnsAura,
       spawnsNapalm: v.spawnsNapalm,
+      spawnsNapalmCount: v.spawnsNapalmCount,
       color: v.color,
       ageFrames: 0,
       trail: [],
       isBolt: true,
       volleyId: v.volleyId,
+      visualKind: v.visualKind,
+      appliesBleed: v.appliesBleed,
+      lifestealRatio: v.lifestealRatio,
     });
   }
 
-  private spawnWaterDroplets(p: ProjectileEntity): void {
-    const count = 12;
-    this.spawnBurst(p.x, this.waterY - 2, '#38bdf8', 22);
+  private spawnWaterDroplets(p: ProjectileEntity, count = 12, originY?: number): void {
+    const sy = originY ?? this.waterY - 6;
+    this.spawnBurst(p.x, sy, '#38bdf8', count >= 10 ? 22 : 14);
     for (let i = 0; i < count; i++) {
-      const frac = i / (count - 1);
+      const frac = count <= 1 ? 0.5 : i / (count - 1);
       const a = -Math.PI * 0.88 + frac * Math.PI * 0.76;
       const spd = 5.4 + (i % 4) * 1.1;
       this.projectiles.push({
@@ -2154,7 +2480,7 @@ export class MatchEngine {
         spellId: p.spellId,
         name: 'Water Droplet',
         x: p.x,
-        y: this.waterY - 6,
+        y: sy,
         vx: roundFix(Math.cos(a) * spd),
         vy: roundFix(Math.sin(a) * spd),
         radius: 3.5,
@@ -2165,7 +2491,8 @@ export class MatchEngine {
         blastRadius: 16,
         knockback: 6.5,
         element: 'water',
-        bouncesLeft: 1,
+        isFreshWater: true,
+        bouncesLeft: count <= 6 ? 2 : 1,
         fuseFrames: 0,
         homingStrength: 0,
         clusterCount: 0,
@@ -2180,66 +2507,9 @@ export class MatchEngine {
         ageFrames: 0,
         trail: [],
         isWaterDroplet: true,
+        visualKind: 'water',
       });
     }
-  }
-
-  private stepArrowGuidance(p: ProjectileEntity): void {
-    const stage = p.arrowStage ?? 'exhausted';
-    if (stage === 'launch') {
-      p.vx += this.wind * p.windScale * 0.4;
-      p.vy += GRAVITY * 0.35;
-      if (p.ageFrames >= 14) {
-        p.arrowStage = 'turn';
-        p.arrowSpeed = Math.max(9, Math.hypot(p.vx, p.vy));
-      }
-      return;
-    }
-
-    if (stage === 'turn') {
-      const tx = p.arrowTargetX ?? p.x;
-      const ty = p.arrowTargetY ?? p.y;
-      const speed = p.arrowSpeed ?? Math.max(9, Math.hypot(p.vx, p.vy));
-      const turnRadius = Math.max(12, p.arrowTurnRadius ?? 185);
-      const curAngle = Math.atan2(p.vy, p.vx);
-      const desiredAngle = Math.atan2(ty - p.y, tx - p.x);
-      let diff = desiredAngle - curAngle;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-
-      const maxTurn = speed / turnRadius;
-      const stepTurn = Math.max(-maxTurn, Math.min(maxTurn, diff));
-      const nextAngle = curAngle + stepTurn;
-      p.vx = roundFix(Math.cos(nextAngle) * speed);
-      p.vy = roundFix(Math.sin(nextAngle) * speed);
-
-      if (Math.abs(diff) <= maxTurn + 0.04) {
-        p.arrowStage = 'lock';
-        p.arrowPrevDist = Math.hypot(tx - p.x, ty - p.y);
-      }
-      return;
-    }
-
-    if (stage === 'lock') {
-      const tx = p.arrowTargetX ?? p.x;
-      const ty = p.arrowTargetY ?? p.y;
-      const dist = Math.hypot(tx - p.x, ty - p.y);
-      if (p.arrowPrevDist !== undefined && dist > p.arrowPrevDist + 3) {
-        const passes = (p.arrowPassesLeft ?? 1) - 1;
-        p.arrowPassesLeft = passes;
-        if (passes > 0) {
-          p.arrowStage = 'turn';
-          p.arrowTurnRadius = Math.round((p.arrowTurnRadius ?? 185) * 1.35);
-        } else {
-          p.arrowStage = 'exhausted';
-        }
-      }
-      p.arrowPrevDist = dist;
-      return;
-    }
-
-    p.vx += this.wind * p.windScale;
-    p.vy += GRAVITY * p.gravityScale;
   }
 
   private stepFixed(): void {
@@ -2281,6 +2551,7 @@ export class MatchEngine {
     // 2. Step Wizard gravity, mount sync & water drowning
     for (const w of this.wizards) {
       if (!w.alive) continue;
+      if (w.hitFlashFrames > 0) w.hitFlashFrames -= 1;
       if (w.dismountCooldownFrames > 0) w.dismountCooldownFrames -= 1;
 
       if (w.mountedOnId) {
@@ -2310,7 +2581,14 @@ export class MatchEngine {
         }
       }
 
-      this.stepEntityPhysics(w, w.flying ? 0.08 : GRAVITY);
+      const isGliding = !w.entangled && !w.flying && (w.glideTurns ?? 0) > 0 && w.vy >= 0;
+      const gravScale = (w.gravityDebuffTurns ?? 0) > 0 ? GRAVITY * 1.65 : GRAVITY;
+      this.stepEntityPhysics(w, w.flying && !w.entangled ? 0 : isGliding ? 0.09 : gravScale);
+      if (isGliding) {
+        w.vy = Math.min(w.vy, 1.35);
+        if (w.x <= 20 && w.vx < 0) w.vx = Math.abs(w.vx);
+        if (w.x >= this.terrain.width - 20 && w.vx > 0) w.vx = -Math.abs(w.vx);
+      }
       if (w.y >= this.waterY - 6 && w.y < this.waterY) {
         const res = applyWaterCleanseAndShieldStrip(w);
         if (res.cleansedBleed) {
@@ -2318,11 +2596,25 @@ export class MatchEngine {
         }
       }
       if (w.y >= this.waterY) {
+        if (w.sandsOfTimeTarget) {
+          const dest = w.sandsOfTimeTarget;
+          w.sandsOfTimeTarget = null;
+          this.spawnBurst(w.x, this.waterY - 6, '#fbbf24', 16);
+          w.x = dest.x;
+          w.y = dest.y;
+          w.vx = 0;
+          w.vy = 0;
+          w.grounded = false;
+          this.spawnBurst(w.x, w.y, '#fbbf24', 18);
+          this.spawnFloatingText(w.x, w.y - 28, 'Sands of Time Rescue!', '#fbbf24');
+          continue;
+        }
         applyWaterCleanseAndShieldStrip(w);
         this.handleWaterDrown(w);
       }
     }
 
+    if (this.phase === 'aiming' && this.getActiveWizard()?.alive === false) this.endTurn();
     if (this.phase === 'aiming') {
       stepBookEntityTriggers(this.asBookContext(), this.getActiveWizard()?.id ?? '');
     }
@@ -2330,7 +2622,7 @@ export class MatchEngine {
     // 3. Step Minions & Floating Towers
     for (const m of this.minions) {
       if (!m.alive) continue;
-      this.stepEntityPhysics(m, m.flying ? 0.05 : GRAVITY);
+      this.stepEntityPhysics(m, m.flying && !m.entangled ? 0 : GRAVITY);
       if (m.y >= this.waterY) {
         if (m.waterWalk) {
           m.y = roundFix(this.waterY - m.radius);
@@ -2372,8 +2664,12 @@ export class MatchEngine {
       this.boltVolleys = nextVolleys;
 
       const stillFlying: ProjectileEntity[] = [];
-      for (const p of this.projectiles) {
+      // Children spawned by impacts start moving on the next tick.
+      const inFlight = this.projectiles;
+      this.projectiles = stillFlying;
+      for (const p of inFlight) {
         p.ageFrames += 1;
+        if (p.ageFrames > MAX_FLIGHT_FRAMES) continue;
         p.trail.push({ x: p.x, y: p.y });
         if (p.trail.length > 14) p.trail.shift();
 
@@ -2422,7 +2718,8 @@ export class MatchEngine {
 
         // Sticky bomb tracking attached target
         if (p.stickyUnitId) {
-          const stuckWiz = this.wizards.find((w) => w.id === p.stickyUnitId && w.alive);
+          const stuckWiz = this.wizards.find((w) => w.id === p.stickyUnitId && w.alive)
+            ?? this.minions.find((m) => m.id === p.stickyUnitId && m.alive);
           if (stuckWiz) {
             p.x = stuckWiz.x + 8;
             p.y = stuckWiz.y - 4;
@@ -2439,14 +2736,18 @@ export class MatchEngine {
           continue;
         }
 
-        if (p.arrowStage) {
-          this.stepArrowGuidance(p);
-        } else {
-          p.vx += this.wind * p.windScale;
-          p.vy += GRAVITY * p.gravityScale;
+        const prevVy = p.vy;
+        advanceFlight(p, this.wind);
+
+        if (p.detonateAtApex && prevVy < 0 && p.vy >= 0 && p.ageFrames > 6) {
+          this.detonateProjectile(p);
+          continue;
         }
 
-        stepBookProjectileEffects(this.asBookContext(), p);
+        const intercept = stepBookProjectileEffects(this.asBookContext(), p);
+        if (intercept === 'intercepted') {
+          continue;
+        }
         if (p.frozenByStaticShield) {
           stillFlying.push(p);
           continue;
@@ -2456,9 +2757,47 @@ export class MatchEngine {
           p.whisperPhaseFrames -= 1;
         }
 
+        // Mechanical Arrow sheds spinning gears during flight
+        if (p.shedsGearsEvery && p.shedsGearsEvery > 0 && p.ageFrames % p.shedsGearsEvery === 0) {
+          this.projectiles.push({
+            id: `${p.id}-gear-${p.ageFrames}`,
+            ownerId: p.ownerId,
+            spellId: 'cog-fall',
+            name: 'Shed Gear',
+            x: p.x,
+            y: p.y + 6,
+            vx: roundFix(-p.vx * 0.12),
+            vy: 1.5,
+            radius: 5,
+            gravityScale: 0.9,
+            windScale: 0.05,
+            damage: 12,
+            healing: 0,
+            blastRadius: 22,
+            knockback: 3.5,
+            element: 'normal',
+            bouncesLeft: 0,
+            fuseFrames: 0,
+            homingStrength: 0,
+            clusterCount: 0,
+            clusterChildRadius: 14,
+            clusterChildDamage: 10,
+            pierceShield: false,
+            isMud: false,
+            raisesUndead: false,
+            spawnsAura: false,
+            spawnsNapalm: false,
+            color: '#f59e0b',
+            ageFrames: 0,
+            trail: [],
+            visualKind: 'gear',
+          });
+        }
+
         const steps = Math.max(1, Math.ceil(Math.hypot(p.vx, p.vy) / 4));
         let exploded = false;
-        let spawnedDroplets = false;
+        let discarded = false;
+        let hitUnitId: string | undefined;
 
         for (let s = 0; s < steps; s++) {
           p.x = roundFix(p.x + p.vx / steps);
@@ -2467,12 +2806,22 @@ export class MatchEngine {
           // Water Ball waterline skip -> 12 bouncing water droplets
           if (p.spellId === 'water-ball' && !p.isWaterDroplet && p.y >= this.waterY - 2) {
             this.spawnWaterDroplets(p);
-            spawnedDroplets = true;
+            this.spawnWaterSplash(p.x, this.waterY, this.terrain.palette.liquidTop);
+            discarded = true;
             break;
           }
 
-          if (p.x < -60 || p.x > this.terrain.width + 60 || p.y > this.waterY + 20) {
-            exploded = true;
+          if (p.x < 0 || p.x >= this.terrain.width || p.y >= this.waterY || escapedSky(p)) {
+            if (p.y >= this.waterY) {
+              if (p.isSnow) {
+                this.terrain.addTerrainRect(p.x, this.waterY - 2, 34, 10, '#bae6fd');
+                this.spawnBurst(p.x, this.waterY - 2, '#e0f2fe', 8);
+                discarded = true;
+                break;
+              }
+              this.spawnWaterSplash(p.x, this.waterY, this.terrain.palette.liquidTop);
+            }
+            discarded = true;
             break;
           }
 
@@ -2485,40 +2834,84 @@ export class MatchEngine {
             continue;
           }
 
+          if (p.exitingTowerId) {
+            const exitTwr = this.towers.find((t) => t.id === p.exitingTowerId && t.alive);
+            if (
+              !exitTwr ||
+              Math.abs(p.x - exitTwr.x) > exitTwr.width / 2 + p.radius + 2 ||
+              Math.abs(p.y - exitTwr.y) > exitTwr.height / 2 + p.radius + 2
+            ) {
+              p.exitingTowerId = undefined;
+            }
+          }
+
           // Check tower hit
           const hitTower = this.towers.find(
             (t) =>
               t.alive &&
+              t.id !== p.exitingTowerId &&
               Math.abs(p.x - t.x) <= t.width / 2 + p.radius &&
-              p.y >= t.y - t.height / 2 &&
-              p.y <= t.y + t.height / 2
+              p.y >= t.y - t.height / 2 - p.radius &&
+              p.y <= t.y + t.height / 2 + p.radius
           );
           if (hitTower) {
-            exploded = true;
-            break;
-          }
-
-          // Check wizard hit (skip owner on first 12 frames unless point-blank bolt)
-          const hitWiz = this.wizards.find(
-            (wiz) =>
-              wiz.alive &&
-              (wiz.id !== p.ownerId || p.ageFrames > 12) &&
-              Math.hypot(p.x - wiz.x, p.y - wiz.y) <= 16 + p.radius
-          );
-          if (hitWiz) {
-            if (p.bouncesLeft > 0 && p.fuseFrames > 0 && Math.hypot(p.vx, p.vy) <= 2.8 && p.ageFrames > 3) {
-              p.stickyUnitId = hitWiz.id;
-              p.vx = 0;
-              p.vy = 0;
+            if (p.fuseFrames > 0 && !p.bounceExplodes) {
+              const hw = hitTower.width / 2 + p.radius;
+              const hh = hitTower.height / 2 + p.radius;
+              const dx = p.x - hitTower.x;
+              const dy = p.y - hitTower.y;
+              const penX = hw - Math.abs(dx);
+              const penY = hh - Math.abs(dy);
+              const nx = penX < penY ? (dx >= 0 ? 1 : -1) : 0;
+              const ny = penX < penY ? 0 : dy >= 0 ? 1 : -1;
+              const refl = reflectVelocity(p.vx, p.vy, nx, ny, 0.58, 0.78);
+              if (nx) p.x = hitTower.x + nx * (hw + 0.1);
+              if (ny) p.y = hitTower.y + ny * (hh + 0.1);
+              p.vx = refl.vx;
+              p.vy = refl.vy;
+              if (!refl.stuck) {
+                p.bouncesLeft = Math.max(0, p.bouncesLeft - 1);
+              } else {
+                p.vx = 0;
+                p.vy = 0;
+              }
               break;
             }
             exploded = true;
             break;
           }
 
+          const hit = findUnitContact(p, this.wizards, this.minions);
+          if (hit) {
+            if (p.fuseFrames > 0 && !p.bounceExplodes) {
+              const d = Math.hypot(p.x - hit.x, p.y - hit.y) || 1;
+              const nx = (p.x - hit.x) / d;
+              const ny = (p.y - hit.y) / d;
+              const r = ('radius' in hit ? hit.radius : 16) + p.radius + 0.5;
+              p.x = roundFix(hit.x + nx * r);
+              p.y = roundFix(hit.y + ny * r);
+              const bounce = reflectVelocity(p.vx, p.vy, nx, ny);
+              p.vx = bounce.vx;
+              p.vy = bounce.vy;
+              if (Math.hypot(p.vx, p.vy) <= 2.8) p.stickyUnitId = hit.id;
+              break;
+            }
+            hitUnitId = hit.id;
+            exploded = true;
+            break;
+          }
+
           // Check terrain hit
           if (this.terrain.isSolid(p.x, p.y)) {
-            if (p.bouncesLeft > 0) {
+            if (p.piercesTerrainCount && p.piercesTerrainCount > 0) {
+              p.piercesTerrainCount -= 1;
+              this.terrain.carveCircle(p.x, p.y, 20);
+              this.spawnBurst(p.x, p.y, p.color, 10);
+              continue;
+            }
+            if (p.bouncesLeft > 0 || p.fuseFrames > 0) {
+              const prevX = p.x;
+              const prevY = p.y;
               const normal = estimateTerrainNormal(
                 this.terrain.solidMask,
                 this.terrain.width,
@@ -2533,7 +2926,47 @@ export class MatchEngine {
               p.vx = refl.vx;
               p.vy = refl.vy;
               if (!refl.stuck) {
-                p.bouncesLeft -= 1;
+                p.bouncesLeft = Math.max(0, p.bouncesLeft - 1);
+                if (p.bounceDamageBonus) {
+                  p.damage += p.bounceDamageBonus;
+                }
+                if (p.bounceExplodes) {
+                  if (p.spellId === 'chain-lightning') {
+                    const lastPt = p.trail[Math.max(0, p.trail.length - 6)] ?? { x: prevX, y: prevY - 18 };
+                    this.visualEffects.push({
+                      kind: 'lightning',
+                      x: lastPt.x,
+                      y: lastPt.y,
+                      x2: p.x,
+                      y2: p.y,
+                      radius: 26,
+                      color: '#38bdf8',
+                      secondaryColor: '#ffffff',
+                      life: 16,
+                      maxLife: 16,
+                      seed: Math.floor(this.vfxRng() * 10000),
+                    });
+                  }
+                  this.applyExplosion(
+                    p.x,
+                    p.y,
+                    Math.round(p.blastRadius * 0.85),
+                    p.damage,
+                    p.knockback,
+                    p.ownerId,
+                    p.element,
+                    p.pierceShield,
+                    undefined,
+                    undefined,
+                    p.spellId,
+                    undefined,
+                    undefined,
+                    undefined,
+                    undefined,
+                    p.noTerrainDamage
+                  );
+                  this.spawnElementalExplosion(p.x, p.y, p.blastRadius * 0.9, p.element);
+                }
               } else {
                 p.vx = 0;
                 p.vy = 0;
@@ -2546,18 +2979,17 @@ export class MatchEngine {
           }
         }
 
-        if (spawnedDroplets) {
+        if (discarded) {
           continue;
         }
 
         if (exploded) {
-          this.detonateProjectile(p);
+          this.detonateProjectile(p, hitUnitId);
         } else {
           stillFlying.push(p);
         }
       }
 
-      this.projectiles = stillFlying;
       if (this.projectiles.length === 0 && this.boltVolleys.length === 0) {
         this.abortedVolleyIds.clear();
         if (this.pendingFreeActionResolve) {
@@ -2618,7 +3050,12 @@ export class MatchEngine {
     const wasGrounded = ent.grounded;
     const halfH = 'radius' in ent ? ent.radius : 12;
 
-    ent.vy = roundFix(Math.min(12, ent.vy + grav));
+    if (grav === 0) {
+      ent.vy = Math.abs(ent.vy) < 0.04 ? 0 : roundFix(ent.vy * 0.83);
+      if (ent.y + ent.vy < halfH && ent.vy < 0) ent.vy = 0;
+    } else {
+      ent.vy = roundFix(Math.min(12, ent.vy + grav));
+    }
 
     const candX = roundFix(Math.max(14, Math.min(this.terrain.width - 14, ent.x + ent.vx)));
     if (!this.terrain.isSolid(candX, ent.y - 2) || !this.terrain.isSolid(candX, ent.y - 10)) {
@@ -2697,7 +3134,7 @@ export class MatchEngine {
     this.propagateCarriedUnits(ent.id, roundFix(ent.x - prevX), roundFix(ent.y - prevY));
   }
 
-  private detonateProjectile(p: ProjectileEntity): void {
+  private detonateProjectile(p: ProjectileEntity, hitUnitId?: string): void {
     // Point-blank bolt self-damage safeguard: abort remaining volley shots if a bolt explodes in caster's face
     if (p.isBolt && p.volleyId) {
       const owner = this.wizards.find((w) => w.id === p.ownerId && w.alive);
@@ -2708,9 +3145,48 @@ export class MatchEngine {
       }
     }
 
-    if (p.isMud) {
-      this.terrain.addTerrainCircle(p.x, p.y, 24, '#6b5532');
-    } else if (p.healing > 0 && p.damage === 0) {
+    let finalDmg = p.damage;
+    if (p.distanceDamageScale && p.startX !== undefined && p.startY !== undefined) {
+      const dist = Math.hypot(p.x - p.startX, p.y - p.startY);
+      finalDmg += Math.min(40, Math.round(dist * p.distanceDamageScale));
+    }
+    const effectiveKb = p.pullInward ? -Math.abs(p.knockback || 6) : p.knockback;
+
+    const directUnitHit =
+      this.wizards.some(
+        (wiz) =>
+          wiz.alive &&
+          wiz.id !== p.ownerId &&
+          Math.hypot(wiz.x - p.x, wiz.y - p.y) <= p.blastRadius * 0.7 + 16
+      ) ||
+      this.minions.some(
+        (m) => m.alive && Math.hypot(m.x - p.x, m.y - p.y) <= p.blastRadius * 0.7 + m.radius
+      ) ||
+      this.towers.some(
+        (t) =>
+          t.alive &&
+          Math.abs(p.x - t.x) <= t.width / 2 + 12 &&
+          p.y >= t.y - t.height / 2 - 12 &&
+          p.y <= t.y + t.height / 2 + 12
+      );
+
+    const livingHpBefore =
+      p.lifestealRatio && p.lifestealRatio > 0
+        ? {
+            wiz: new Map(
+              this.wizards
+                .filter((w) => w.alive && !w.lichForm)
+                .map((w) => [w.id, w.hp + w.shield])
+            ),
+            min: new Map(
+              this.minions
+                .filter((m) => m.alive && m.classification === 'living')
+                .map((m) => [m.id, m.hp])
+            ),
+          }
+        : null;
+
+    if (p.healing > 0 && finalDmg === 0) {
       // Pure heal orb
       for (const wiz of this.wizards) {
         if (wiz.alive && Math.hypot(wiz.x - p.x, wiz.y - p.y) <= p.blastRadius + 14) {
@@ -2723,13 +3199,13 @@ export class MatchEngine {
           }
         }
       }
-    } else {
+    } else if (finalDmg > 0 || p.blastRadius > 0) {
       this.applyExplosion(
         p.x,
         p.y,
         p.blastRadius,
-        p.damage,
-        p.knockback,
+        finalDmg,
+        effectiveKb,
         p.ownerId,
         p.element,
         p.pierceShield,
@@ -2737,8 +3213,412 @@ export class MatchEngine {
         undefined,
         p.spellId,
         p.isFreshWater,
-        p.allowSelfArcane
+        p.allowSelfArcane,
+        p.damageCapGroup,
+        p.damageCapMax,
+        p.noTerrainDamage,
+        hitUnitId
       );
+    }
+
+    if (livingHpBefore && p.lifestealRatio) {
+      const caster = this.wizards.find((w) => w.id === p.ownerId && w.alive);
+      if (caster) {
+        let totalDealt = 0;
+        for (const [wid, prevTotal] of livingHpBefore.wiz) {
+          if (wid === caster.id) continue;
+          const w = this.wizards.find((x) => x.id === wid);
+          if (w) totalDealt += Math.max(0, prevTotal - (Math.max(0, w.hp) + w.shield));
+        }
+        for (const [mid, prevHp] of livingHpBefore.min) {
+          const m = this.minions.find((x) => x.id === mid);
+          if (m) totalDealt += Math.max(0, prevHp - Math.max(0, m.hp));
+        }
+        const heal = Math.min(caster.maxHp - caster.hp, Math.round(totalDealt * p.lifestealRatio));
+        if (heal > 0) {
+          caster.hp += heal;
+          this.spawnFloatingText(caster.x, caster.y - 26, `+${heal} Drain`, '#c084fc');
+        }
+      }
+    }
+
+    if (p.appliesEntangle) {
+      for (const wiz of this.wizards) {
+        if (!wiz.alive || wiz.id === p.ownerId) continue;
+        if (Math.hypot(wiz.x - p.x, wiz.y - p.y) <= p.blastRadius + 16) {
+          wiz.entangled = true;
+          wiz.vx = 0;
+          wiz.vy = Math.max(0, wiz.vy);
+          this.spawnFloatingText(wiz.x, wiz.y - 26, 'Entangled!', '#4ade80');
+        }
+      }
+      for (const m of this.minions) {
+        if (!m.alive) continue;
+        if (Math.hypot(m.x - p.x, m.y - p.y) <= p.blastRadius + m.radius + 10) {
+          m.entangled = true;
+          m.vx = 0;
+          m.vy = Math.max(0, m.vy);
+        }
+      }
+    }
+
+    if (p.isHydrationOrb) {
+      const caster = this.wizards.find((w) => w.id === p.ownerId);
+      const casterTeam = caster?.team ?? 0;
+      for (const wiz of this.wizards) {
+        if (wiz.alive && wiz.team === casterTeam && Math.hypot(wiz.x - p.x, wiz.y - p.y) <= p.blastRadius + 18) {
+          applyWaterCleanseAndShieldStrip(wiz);
+          const healed = Math.min(wiz.maxHp - wiz.hp, 20);
+          wiz.hp += healed;
+          this.spawnFloatingText(wiz.x, wiz.y - 24, `+${healed} Hydrated`, '#38bdf8');
+        }
+      }
+      for (const m of this.minions) {
+        if (!m.alive || m.team !== casterTeam) continue;
+        if (m.spellId === 'summon-water-trolls' && Math.hypot(m.x - p.x, m.y - p.y) <= p.blastRadius + 22) {
+          const heal = Math.max(15, Math.round(m.hp * 0.3));
+          m.maxHp += heal;
+          m.hp += heal;
+          m.radius = Math.min(18, m.radius + 3);
+          m.hydrationStacks = Math.min(2, (m.hydrationStacks ?? 0) + 1);
+          this.spawnFloatingText(m.x, m.y - 22, `Hydrated Lv${m.hydrationStacks}!`, '#38bdf8');
+        }
+      }
+    }
+
+    if (p.isWaterBall && !p.isWaterDroplet) {
+      this.spawnWaterDroplets(p, 6, Math.min(this.waterY - 8, p.y - 4));
+    }
+
+    if (p.spawnsThornMine && !directUnitHit && p.y < this.waterY - 8) {
+      const owner = this.wizards.find((w) => w.id === p.ownerId);
+      this.traps.push({
+        id: this.nextId('thorn'),
+        ownerId: p.ownerId,
+        team: owner?.team ?? 0,
+        kind: 'thorn-mine',
+        x: roundFix(p.x),
+        y: roundFix(Math.min(this.waterY - 8, p.y)),
+        radius: 16,
+        damage: 50,
+        invisibleToEnemies: false,
+        turnsRemaining: 8,
+        color: '#22c55e',
+        alive: true,
+      });
+    }
+
+    if (p.spellId === 'thorn-bomb') {
+      const owner = this.wizards.find((w) => w.id === p.ownerId);
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI) / 3;
+        const tx = Math.max(20, Math.min(this.terrain.width - 20, p.x + Math.cos(a) * 30));
+        const ty = Math.min(this.waterY - 8, p.y + Math.sin(a) * 18);
+        this.traps.push({
+          id: this.nextId(`tbm-${i}`),
+          ownerId: p.ownerId,
+          team: owner?.team ?? 0,
+          kind: 'thorn-mine',
+          x: roundFix(tx),
+          y: roundFix(ty),
+          radius: 14,
+          damage: 25,
+          invisibleToEnemies: false,
+          turnsRemaining: 8,
+          color: '#22c55e',
+          alive: true,
+        });
+      }
+    }
+
+    if (p.solidifiesOnStop && p.y < this.waterY - 6) {
+      this.terrain.addTerrainCircle(p.x, p.y, 18, '#b45309');
+    }
+
+    if (p.spawnsStaticField) {
+      this.hazards.push({
+        id: this.nextId('stfld'),
+        ownerId: p.ownerId,
+        kind: 'static-field',
+        x: p.x,
+        y: Math.min(this.waterY - 12, p.y - 8),
+        radius: 54,
+        damage: 0,
+        element: 'normal',
+        turnsRemaining: 2,
+        maxTurns: 2,
+        color: '#38bdf8',
+      });
+    }
+
+    if (p.isCallingBell) {
+      const devices = this.minions.filter((m) => m.alive && m.spellId === 'recall-device');
+      if (devices.length > 0) {
+        const dest = devices[Math.floor(this.rng() * devices.length) % devices.length];
+        for (const wiz of this.wizards) {
+          if (wiz.alive && Math.hypot(wiz.x - p.x, wiz.y - p.y) <= p.blastRadius + 16) {
+            wiz.x = dest.x;
+            wiz.y = dest.y - 10;
+            wiz.vx = 0;
+            wiz.vy = 0;
+            this.spawnFloatingText(wiz.x, wiz.y - 26, 'Bell Warped!', '#fbbf24');
+          }
+        }
+        for (const m of this.minions) {
+          if (m.alive && m.id !== dest.id && Math.hypot(m.x - p.x, m.y - p.y) <= p.blastRadius + m.radius) {
+            m.x = dest.x;
+            m.y = dest.y - 10;
+            m.vx = 0;
+            m.vy = 0;
+          }
+        }
+      }
+    }
+
+    if (p.appliesStun) {
+      for (const wiz of this.wizards) {
+        if (wiz.alive && wiz.id !== p.ownerId && Math.hypot(wiz.x - p.x, wiz.y - p.y) <= p.blastRadius + 16) {
+          wiz.frozenTurns = Math.max(wiz.frozenTurns, 1);
+          this.spawnFloatingText(wiz.x, wiz.y - 28, 'Horrified!', '#e11d48');
+        }
+      }
+    }
+
+    if (p.appliesFleshWound) {
+      for (const wiz of this.wizards) {
+        if (wiz.alive && wiz.id !== p.ownerId && Math.hypot(wiz.x - p.x, wiz.y - p.y) <= p.blastRadius + 16) {
+          wiz.bleedTurns = 5;
+          wiz.bleedDamage = 10;
+          wiz.bleedOwnerId = p.ownerId;
+          wiz.healingHalvedTurns = 3;
+          this.spawnFloatingText(wiz.x, wiz.y - 28, 'Flesh Wound (5t)!', '#e11d48');
+        }
+      }
+    }
+
+    if (p.appliesInfection) {
+      for (const wiz of this.wizards) {
+        if (wiz.alive && wiz.id !== p.ownerId && Math.hypot(wiz.x - p.x, wiz.y - p.y) <= p.blastRadius + 16) {
+          wiz.infectedTurns = 5;
+          wiz.infectedOwnerId = p.ownerId;
+          this.spawnFloatingText(wiz.x, wiz.y - 28, 'Infected (5t)!', '#be123c');
+        }
+      }
+      for (const m of this.minions) {
+        if (m.alive && m.classification === 'living' && Math.hypot(m.x - p.x, m.y - p.y) <= p.blastRadius + m.radius) {
+          m.infectedTurns = 5;
+          m.infectedOwnerId = p.ownerId;
+        }
+      }
+    }
+
+    if (p.spawnsBeeOnImpact) {
+      const caster = this.wizards.find((w) => w.id === p.ownerId && w.alive);
+      if (caster) {
+        const activeCount = this.minions.filter((m) => m.alive && m.ownerId === caster.id).length;
+        if (activeCount < getMaxMinionCap(caster) && p.y < this.waterY - 12) {
+          const sp = this.spellById.get('summon-monarchs');
+          const bee = createMinionEntity(this.nextId('bee'), caster, 'summon-monarchs', sp, p.x, p.y - 16, '#facc15');
+          bee.name = 'Queen Bee';
+          this.minions.push(bee);
+          this.spawnFloatingText(p.x, p.y - 26, 'Queen Bee!', '#facc15');
+        }
+      }
+    }
+
+    if (p.spawnsVineRing) {
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI) / 3;
+        this.terrain.addTerrainCircle(
+          roundFix(p.x + Math.cos(a) * 34),
+          roundFix(p.y + Math.sin(a) * 34),
+          14,
+          '#16a34a'
+        );
+      }
+    }
+
+    if (p.isSnow) {
+      if (p.y >= this.waterY - 6) {
+        this.terrain.addTerrainRect(p.x, this.waterY - 2, 34, 10, '#bae6fd');
+      } else {
+        this.terrain.addTerrainCircle(p.x, p.y, 8, '#e0f2fe');
+      }
+    }
+    if (p.spellId === 'snow-ball' && p.detonateAtApex) {
+      spawnSnowShower(this.asBookContext(), p.ownerId, p.x, p.y - 6, 12, 110);
+    }
+    if (p.spellId === 'electrostatic-charge') {
+      this.hazards.push({
+        id: this.nextId('statorb'),
+        ownerId: p.ownerId,
+        kind: 'static-orb',
+        x: p.x,
+        y: Math.min(this.waterY - 14, p.y - 12),
+        radius: 44,
+        damage: 25,
+        element: 'storm',
+        turnsRemaining: 10,
+        maxTurns: 10,
+        color: '#38bdf8',
+      });
+    }
+    if (p.conductorRod) {
+      const dist = Math.hypot(p.x - (p.startX ?? p.x), p.y - (p.startY ?? p.y));
+      const caster = this.wizards.find((w) => w.id === p.ownerId);
+      const famLv = caster?.familiarBookId === 'storm' ? caster.familiarLevel : 0;
+      const strikes = Math.min(5, Math.max(1, Math.round(dist / 140))) + famLv;
+      this.traps.push({
+        id: this.nextId('rod'),
+        ownerId: p.ownerId,
+        team: caster?.team ?? 0,
+        kind: 'conductor-rod',
+        x: p.x,
+        y: Math.min(this.waterY - 10, p.y),
+        radius: 30,
+        damage: 25,
+        invisibleToEnemies: false,
+        turnsRemaining: 4,
+        color: '#38bdf8',
+        alive: true,
+      });
+      for (let i = 0; i < strikes; i++) {
+        const sx = Math.max(24, Math.min(this.terrain.width - 24, p.x + (i - (strikes - 1) / 2) * 18));
+        this.visualEffects.push({
+          kind: 'lightning',
+          x: sx + (i % 2 === 0 ? -10 : 10),
+          y: 0,
+          x2: sx,
+          y2: p.y,
+          radius: 28,
+          color: '#38bdf8',
+          secondaryColor: '#ffffff',
+          life: 18,
+          maxLife: 18,
+          seed: Math.floor(this.vfxRng() * 10000) + i * 31,
+        });
+        const flyingHit = this.wizards.find(
+          (w) => w.alive && w.flying && Math.hypot(w.x - sx, w.y - p.y) <= 52
+        );
+        const strikeDmg = flyingHit ? 40 : 25;
+        this.applyExplosion(sx, p.y, 38, strikeDmg, 6, p.ownerId, 'storm', false, undefined, undefined, p.spellId);
+      }
+      const groundedFork = this.wizards.find(
+        (w) => w.alive && !w.flying && w.id !== p.ownerId && Math.hypot(w.x - p.x, w.y - p.y) <= 95
+      );
+      if (groundedFork) {
+        this.visualEffects.push({
+          kind: 'lightning',
+          x: p.x,
+          y: p.y - 12,
+          x2: groundedFork.x,
+          y2: groundedFork.y,
+          radius: 20,
+          color: '#7dd3fc',
+          secondaryColor: '#ffffff',
+          life: 18,
+          maxLife: 18,
+          seed: Math.floor(this.vfxRng() * 10000),
+        });
+      }
+    }
+
+    if (p.addsTerrainRadius && p.addsTerrainRadius > 0) {
+      this.terrain.addTerrainCircle(p.x, p.y, p.addsTerrainRadius, p.addsTerrainColor ?? '#6b5532');
+    } else if (p.isMud) {
+      this.terrain.addTerrainCircle(p.x, p.y, 24, '#6b5532');
+    }
+    if (p.spawnsTreeOnImpact) {
+      this.terrain.addTerrainRect(p.x, p.y - 22, 16, 48, '#5c3619');
+      this.terrain.addTerrainCircle(p.x, p.y - 48, 22, '#22c55e');
+    }
+
+    if (p.appliesBleed || p.appliesFreeze) {
+      for (const wiz of this.wizards) {
+        if (!wiz.alive || wiz.id === p.ownerId) continue;
+        if (Math.hypot(wiz.x - p.x, wiz.y - p.y) <= p.blastRadius + 18) {
+          if (p.appliesBleed) {
+            wiz.bleedTurns = Math.max(wiz.bleedTurns, 3);
+            wiz.bleedDamage = Math.max(wiz.bleedDamage, 10);
+            wiz.bleedOwnerId = p.ownerId;
+          }
+          if (p.appliesFreeze) {
+            wiz.frozenTurns = Math.max(wiz.frozenTurns, 1);
+            this.spawnFloatingText(wiz.x, wiz.y - 28, 'Frozen!', '#bae6fd');
+          }
+        }
+      }
+    }
+
+    if (p.appliesCollisionCourse) {
+      this.hazards.push({
+        id: this.nextId('colcourse'),
+        ownerId: p.ownerId,
+        kind: 'collision-course',
+        x: roundFix(p.x),
+        y: roundFix(Math.min(this.waterY - 12, p.y)),
+        radius: 64,
+        damage: 25,
+        element: 'arcane',
+        turnsRemaining: 3,
+        maxTurns: 3,
+        color: '#818cf8',
+      });
+    }
+
+    if (p.appliesGravityTurns && p.appliesGravityTurns > 0) {
+      for (const wiz of this.wizards) {
+        if (wiz.alive && wiz.id !== p.ownerId && Math.hypot(wiz.x - p.x, wiz.y - p.y) <= p.blastRadius + 24) {
+          wiz.gravityDebuffTurns = Math.max(wiz.gravityDebuffTurns ?? 0, p.appliesGravityTurns);
+          this.spawnFloatingText(wiz.x, wiz.y - 28, 'Heavy Gravity!', '#818cf8');
+        }
+      }
+    }
+
+    if (p.appliesGravityWell) {
+      for (const wiz of this.wizards) {
+        if (wiz.alive && Math.hypot(wiz.x - p.x, wiz.y - p.y) <= p.blastRadius + 24) {
+          wiz.gravityWellTurns = Math.max(wiz.gravityWellTurns ?? 0, 3);
+          this.spawnFloatingText(wiz.x, wiz.y - 28, 'Gravity Well!', '#818cf8');
+        }
+      }
+    }
+
+    if (p.spawnsDelayedDarkMatter) {
+      this.hazards.push({
+        id: this.nextId('dmecho'),
+        ownerId: p.ownerId,
+        kind: 'dark-matter-echo',
+        x: roundFix(p.x),
+        y: roundFix(Math.min(this.waterY - 10, p.y)),
+        radius: 56,
+        damage: 35,
+        element: 'arcane',
+        turnsRemaining: 1,
+        maxTurns: 1,
+        color: '#6366f1',
+      });
+    }
+
+    if (p.spawnsMinionSpellId) {
+      const caster = this.wizards.find((w) => w.id === p.ownerId && w.alive);
+      const sp = this.spellById.get(p.spawnsMinionSpellId);
+      if (caster && sp) {
+        const activeCount = this.minions.filter((m) => m.alive && m.ownerId === caster.id).length;
+        if (activeCount < getMaxMinionCap(caster) && p.y < this.waterY - 12) {
+          const spawned = createMinionEntity(
+            this.nextId('risen'),
+            caster,
+            sp.id,
+            sp,
+            p.x,
+            p.y - 12,
+            p.color
+          );
+          this.minions.push(spawned);
+          this.spawnFloatingText(p.x, p.y - 26, 'Risen!', '#a855f7');
+        }
+      }
     }
 
     if (p.spawnsAura) {
@@ -2757,43 +3637,134 @@ export class MatchEngine {
       });
     }
 
-    if (p.spawnsNapalm) {
-      this.hazards.push({
-        id: `nap-${p.id}`,
-        ownerId: p.ownerId,
-        kind: 'napalm',
-        x: p.x,
-        y: p.y,
-        radius: 38,
-        damage: 12,
-        element: 'flame',
-        turnsRemaining: 3,
-        maxTurns: 3,
-        color: '#f97316',
-      });
+    if (p.spawnsNapalm || (p.spawnsNapalmCount && p.spawnsNapalmCount > 0)) {
+      const napCount = p.spawnsNapalmCount && p.spawnsNapalmCount > 0 ? p.spawnsNapalmCount : 1;
+      for (let i = 0; i < napCount; i++) {
+        const offsetX =
+          napCount === 1
+            ? 0
+            : (i - (napCount - 1) / 2) * 10 + randRange(this.rng, -6, 6);
+        const nx = Math.max(18, Math.min(this.terrain.width - 18, p.x + offsetX));
+        const groundY = this.terrain.findGroundY(nx, Math.max(20, p.y - 36));
+        const ny = Math.min(this.waterY - 6, groundY ?? p.y);
+        this.hazards.push({
+          id: this.nextId(`nap-${i}`),
+          ownerId: p.ownerId,
+          kind: 'napalm',
+          x: roundFix(nx),
+          y: roundFix(ny),
+          radius: napCount > 1 ? 15 : 18,
+          damage: 5,
+          element: 'flame',
+          turnsRemaining: 5,
+          maxTurns: 5,
+          color: '#f97316',
+        });
+      }
     }
 
-    // Cluster split children
+    // Cluster split children (specialized by clusterSpellKind!)
     if (p.clusterCount > 0) {
+      const kind = p.clusterSpellKind;
+      const caster = this.wizards.find((w) => w.id === p.ownerId);
+      const nearestEnemy = caster ? this.findNearestEnemy(caster, p.x, p.y) : null;
+      const denom = Math.max(1, p.clusterCount - 1);
       for (let i = 0; i < p.clusterCount; i++) {
-        const a = -Math.PI * 0.85 + (i / (p.clusterCount - 1)) * Math.PI * 0.7;
+        const a = -Math.PI * 0.85 + (i / denom) * Math.PI * 0.7;
+        const isHomingArrow = kind === 'arcane-arrow';
+        const isMudChild = kind === 'mud';
+        const isSandChild = kind === 'sand';
+        const isIceShard = kind === 'ice-shard';
+        const isFirework = kind === 'firework';
+        const isBrine = kind === 'brine';
+        const fireworkColors = ['#f87171', '#facc15', '#4ade80', '#38bdf8', '#e879f9'];
         this.projectiles.push({
           ...p,
           id: `${p.id}-c${i}`,
+          spellId: isHomingArrow ? 'arcane-arrow' : p.spellId,
           x: p.x,
-          y: p.y - 8,
-          vx: Math.cos(a) * 5.2,
-          vy: Math.sin(a) * 6.5,
-          radius: 4,
-          damage: p.clusterChildDamage,
+          y: p.y - 10,
+          vx: Math.cos(a) * (isHomingArrow ? 7.2 : isFirework ? 6.5 : isBrine ? 6.2 : 5.4),
+          vy: Math.sin(a) * (isHomingArrow ? 7.5 : 6.8),
+          radius: isHomingArrow || isIceShard ? 4.5 : 4,
+          gravityScale: isHomingArrow ? 0.5 : 0.85,
+          damage: isHomingArrow
+            ? p.damage
+            : p.clusterSpellKind === 'magma'
+              ? 25
+              : isBrine
+                ? 10
+                : isSandChild
+                  ? 15
+                  : p.clusterChildDamage,
           blastRadius: p.clusterChildRadius,
           knockback: 4,
-          bouncesLeft: 0,
-          fuseFrames: 0,
+          bouncesLeft: kind === 'magma' || kind === 'ice-ball' ? 2 : isBrine || isSandChild ? 1 : 0,
+          bounceExplodes: false,
+          fuseFrames: kind === 'magma' ? 75 : 0,
           clusterCount: 0,
+          stickyUnitId: null,
+          clusterSpellKind: undefined,
+          detonateAtApex: false,
+          conductorRod: false,
+          piercesTerrainCount: 0,
+          addsTerrainRadius: isMudChild ? 18 : isSandChild ? 16 : isBrine ? 12 : 0,
+          addsTerrainColor: isMudChild ? '#6b4f2b' : isSandChild ? '#eab354' : isBrine ? '#e2e8f0' : undefined,
+          isMud: isMudChild,
+          spawnsNapalm: kind === 'napalm',
+          spawnsNapalmCount: kind === 'napalm' ? 1 : 0,
+          damageCapGroup: p.damageCapGroup,
+          damageCapMax: p.damageCapMax,
+          color: isFirework ? fireworkColors[i % fireworkColors.length] : p.color,
+          arrowStage: isHomingArrow ? 'launch' : undefined,
+          arrowTargetX: isHomingArrow ? (nearestEnemy?.x ?? p.x) : undefined,
+          arrowTargetY: isHomingArrow ? (nearestEnemy?.y ?? p.y) : undefined,
+          arrowTurnRadius: isHomingArrow ? 36 : undefined,
+          arrowPassesLeft: isHomingArrow ? 2 : undefined,
+          arrowSpeed: isHomingArrow ? 9.5 : undefined,
+          visualKind: isHomingArrow
+            ? 'arrow'
+            : isIceShard
+              ? 'ice'
+              : kind === 'gear'
+                ? 'gear'
+                : kind === 'mud'
+                  ? 'mud'
+                  : kind === 'thorn'
+                    ? 'thorn'
+                    : isFirework
+                      ? 'rocket'
+                      : p.visualKind,
           ageFrames: 0,
           trail: [],
         });
+      }
+      if (p.spellId === 'comet') {
+        for (let i = 0; i < 8; i++) {
+          const a = -Math.PI * 0.9 + (i / 7) * Math.PI * 0.8;
+          this.projectiles.push({
+            ...p,
+            id: `${p.id}-shard-${i}`,
+            x: p.x,
+            y: p.y - 8,
+            vx: roundFix(Math.cos(a) * 7.8),
+            vy: roundFix(Math.sin(a) * 7.8),
+            radius: 4,
+            gravityScale: 0.7,
+            damage: 5,
+            blastRadius: 16,
+            knockback: 3,
+            bouncesLeft: 0,
+            fuseFrames: 0,
+            clusterCount: 0,
+            clusterSpellKind: undefined,
+            detonateAtApex: false,
+            piercesTerrainCount: 0,
+            visualKind: 'ice',
+            ageFrames: 0,
+            trail: [],
+          });
+        }
       }
     }
 
@@ -2813,12 +3784,18 @@ export class MatchEngine {
     ignoreMinionId?: string,
     spellId?: string,
     isFreshWater?: boolean,
-    allowSelfArcane?: boolean
+    allowSelfArcane?: boolean,
+    damageCapGroup?: string,
+    damageCapMax?: number,
+    noTerrainDamage?: boolean,
+    hitUnitId?: string
   ): void {
     this.emitSound(
       element === 'storm' ? { type: 'lightning' } : { type: 'explosion', element, radius }
     );
-    this.terrain.carveCircle(cx, cy, Math.round(radius * 0.72));
+    if (!noTerrainDamage && baseDamage > 0) {
+      this.terrain.carveCircle(cx, cy, Math.round(radius * 0.72));
+    }
     if (element === 'frost' && cy >= this.waterY - 28) {
       this.terrain.addTerrainRect(cx, this.waterY - 4, Math.max(44, radius), 12, '#bae6fd');
     }
@@ -2826,7 +3803,7 @@ export class MatchEngine {
     // Damage Towers first & record sheltered wizards (Zero Overflow Damage)
     const shelteredWizardIds = new Set<string>();
     for (const t of this.towers) {
-      if (!t.alive) continue;
+      if (!t.alive || baseDamage <= 0 || (ignoreWizardId === ownerId && t.ownerId === ownerId)) continue;
       const dist = Math.hypot(t.x - cx, t.y - cy);
       if (dist <= radius + 24) {
         if (!pierceShield) {
@@ -2839,7 +3816,11 @@ export class MatchEngine {
               shelteredWizardIds.add(wiz.id);
             }
           }
-          const res = applyTowerDamage(t, baseDamage, element);
+          const res = applyTowerDamage(
+            t,
+            spellId === 'clockwork-bomb' ? baseDamage * 2 : baseDamage,
+            element
+          );
           if (res.healed > 0) {
             this.spawnFloatingText(t.x, t.y - 26, `+${res.healed} Tower`, '#a78bfa');
           } else if (res.damageDealt > 0) {
@@ -2857,9 +3838,9 @@ export class MatchEngine {
     for (const m of this.minions) {
       if (!m.alive || m.id === ignoreMinionId) continue;
       const dist = Math.hypot(m.x - cx, m.y - cy);
-      if (dist <= radius + 16) {
-        const falloff = Math.max(0.35, 1 - dist / (radius + 32));
-        const dmg = Math.max(5, Math.round(baseDamage * falloff));
+      if (baseDamage > 0 && (hitUnitId === m.id || dist <= radius + m.radius)) {
+        const falloff = hitUnitId === m.id ? 1 : Math.max(0.35, 1 - dist / (radius + 32));
+        const dmg = Math.max(1, Math.round(baseDamage * falloff));
         this.damageMinion(m, dmg, ownerId, element, knockback * falloff, cx);
       }
     }
@@ -2869,18 +3850,29 @@ export class MatchEngine {
       if (!wiz.alive || wiz.id === ignoreWizardId) continue;
       if (!pierceShield && shelteredWizardIds.has(wiz.id)) continue;
       const dist = Math.hypot(wiz.x - cx, wiz.y - cy);
-      if (dist <= radius + 18) {
-        const falloff = Math.max(0.35, 1 - dist / (radius + 26));
-        const dmg = Math.max(4, Math.round(baseDamage * falloff));
-        const kbMag = knockback * falloff;
-        if (wiz.mountedOnId && kbMag >= 6.0) {
+      if (hitUnitId === wiz.id || dist <= radius + 18) {
+        const falloff = hitUnitId === wiz.id ? 1 : Math.max(0.35, 1 - dist / (radius + 26));
+        let dmg = baseDamage > 0 ? Math.max(1, Math.round(baseDamage * falloff)) : 0;
+        if (damageCapGroup && damageCapMax !== undefined && damageCapMax > 0) {
+          const capKey = `${damageCapGroup}:${wiz.id}`;
+          const used = this.damageCapUsage.get(capKey) ?? 0;
+          const room = Math.max(0, damageCapMax - used);
+          dmg = Math.min(dmg, room);
+          this.damageCapUsage.set(capKey, used + dmg);
+          if (dmg <= 0) continue;
+        }
+        const kbMag = knockback * Math.max(0.35, 1 - dist / (radius + 26));
+        if (wiz.mountedOnId && Math.abs(kbMag) >= 6.0) {
           this.dismountRider(wiz);
           this.spawnFloatingText(wiz.x, wiz.y - 34, 'Unseated!', '#fbbf24');
         }
-        const ang = Math.atan2(wiz.y - cy - 6, wiz.x - cx);
-        wiz.vx = roundFix(wiz.vx + Math.cos(ang) * kbMag);
-        wiz.vy = roundFix(wiz.vy + Math.sin(ang) * kbMag - 2.2);
-        wiz.grounded = false;
+        if (kbMag !== 0 && baseDamage > 0) {
+          const ang = Math.atan2(wiz.y - cy - 6, wiz.x - cx);
+          wiz.vx = roundFix(wiz.vx + Math.cos(ang) * kbMag);
+          wiz.vy = roundFix(wiz.vy + Math.sin(ang) * kbMag - 2.2);
+          wiz.grounded = false;
+        }
+        if (dmg === 0) continue;
         this.damageWizard(
           wiz,
           dmg,
@@ -2904,19 +3896,35 @@ export class MatchEngine {
     sourceX: number
   ): void {
     if (!m.alive) return;
+    if (m.trappedInJar) {
+      m.trappedInJar = false;
+      for (const tr of this.traps) {
+        if (tr.alive && tr.kind === 'butterfly-jar' && Math.hypot(tr.x - m.x, tr.y - m.y) <= 44) {
+          tr.alive = false;
+        }
+      }
+      this.spawnFloatingText(m.x, m.y - 20, 'Jar Shattered!', '#7dd3fc');
+    }
     if (m.immunities.includes(element)) {
       this.spawnFloatingText(m.x, m.y - 18, 'Immune!', '#fef08a');
       return;
     }
     if (m.healedBy.includes(element)) {
-      const heal = Math.min(m.maxHp - m.hp, rawDmg);
-      m.hp += heal;
-      this.spawnFloatingText(m.x, m.y - 18, `+${heal}`, '#4ade80');
+      const cap = m.isImp ? 250 : m.maxHp;
+      const heal = Math.min(cap - m.hp, rawDmg);
+      if (heal > 0) {
+        m.hp += heal;
+        m.maxHp = Math.max(m.maxHp, m.hp);
+        this.spawnFloatingText(m.x, m.y - 18, `+${heal}`, '#4ade80');
+      }
       return;
     }
 
     let dmg = rawDmg;
     if (m.classification === 'undead' && element === 'light') {
+      dmg *= 2;
+    }
+    if (m.spellId === 'summon-kraken' && element === 'flame') {
       dmg *= 2;
     }
 
@@ -2925,6 +3933,29 @@ export class MatchEngine {
     m.vy = roundFix(m.vy - Math.max(1.5, knockback * 0.45));
     m.grounded = false;
     m.hp -= dmg;
+    const attacker = this.wizards.find((a) => a.id === attackerId);
+    if ((m.reflectRatio ?? 0) > 0 && dmg > 0 && attacker && attacker.alive && attacker.id !== m.ownerId) {
+      const reflected = Math.max(1, Math.round(dmg * m.reflectRatio!));
+      attacker.hp = Math.max(1, attacker.hp - reflected);
+      this.spawnFloatingText(attacker.x, attacker.y - 26, `-${reflected} Reflect`, '#eab354');
+    }
+    if (attacker && attacker.lichForm && attacker.alive && m.team !== attacker.team && dmg > 0) {
+      const lh = Math.min(attacker.maxHp - attacker.hp, Math.max(1, Math.round(dmg * 0.4)));
+      if (lh > 0) {
+        attacker.hp += lh;
+        this.spawnFloatingText(attacker.x, attacker.y - 28, `+${lh} Lich`, '#c084fc');
+      }
+    }
+    if (m.spellId === 'summon-hemogoblin' && dmg > 0) {
+      const hOwner = this.wizards.find((w) => w.id === m.ownerId && w.alive);
+      if (hOwner && !hOwner.bloodPactPartnerId) {
+        const hh = Math.min(hOwner.maxHp - hOwner.hp, dmg);
+        if (hh > 0) {
+          hOwner.hp += hh;
+          this.spawnFloatingText(hOwner.x, hOwner.y - 24, `+${hh} Hemo`, '#fb7185');
+        }
+      }
+    }
     this.spawnFloatingText(m.x, m.y - 18, `-${dmg}`, '#f97316');
 
     if (m.hp <= 0) {
@@ -2933,12 +3964,62 @@ export class MatchEngine {
         if (rider) this.dismountRider(rider);
       }
       const wasImp = m.isImp;
-      const attacker = this.wizards.find((w) => w.id === attackerId);
-      if (element === 'death' && m.classification === 'living' && attacker) {
-        convertMinionToZombie(m, attacker);
+      if (m.spellId === 'summon-brine-goblin') {
+        m.hp = 0;
+        m.alive = false;
+        this.applyExplosion(m.x, m.y, 44, 35, 8.5, m.ownerId, 'normal', false, undefined, m.id);
+        for (let i = 0; i < 8; i++) {
+          const a = -Math.PI * 0.9 + (i / 7) * Math.PI * 0.8;
+          this.projectiles.push({
+            id: this.nextId(`bgob-${i}`),
+            ownerId: m.ownerId,
+            spellId: 'brine-bomb',
+            name: 'Goblin Brine',
+            x: m.x,
+            y: m.y - 6,
+            vx: roundFix(Math.cos(a) * 6.5),
+            vy: roundFix(Math.sin(a) * 6.5),
+            radius: 4.5,
+            gravityScale: 0.85,
+            windScale: 0.25,
+            damage: 10,
+            healing: 0,
+            blastRadius: 20,
+            knockback: 4,
+            element: 'normal',
+            bouncesLeft: 1,
+            fuseFrames: 0,
+            homingStrength: 0,
+            clusterCount: 0,
+            clusterChildRadius: 12,
+            clusterChildDamage: 6,
+            pierceShield: false,
+            isMud: false,
+            raisesUndead: false,
+            spawnsAura: false,
+            spawnsNapalm: false,
+            addsTerrainRadius: 10,
+            addsTerrainColor: '#e2e8f0',
+            color: '#e2e8f0',
+            ageFrames: 0,
+            trail: [],
+            visualKind: 'water',
+          });
+        }
+        return;
+      }
+
+      const zombifyBy =
+        element === 'death' && m.classification === 'living' && attacker
+          ? attacker
+          : m.classification === 'living' && m.cursedByOwnerId
+            ? this.wizards.find((w) => w.id === m.cursedByOwnerId && w.alive)
+            : undefined;
+      if (zombifyBy) {
+        convertMinionToZombie(m, zombifyBy);
         this.spawnBurst(m.x, m.y, '#a855f7', 16);
         this.spawnFloatingText(m.x, m.y - 26, 'Zombified!', '#c084fc');
-        this.addLog(`${m.name} rose under ${attacker.name}'s control!`, 'warn');
+        this.addLog(`${m.name} rose under ${zombifyBy.name}'s control!`, 'warn');
         return;
       }
 
@@ -2958,7 +4039,8 @@ export class MatchEngine {
     pierceShield: boolean,
     spellId?: string,
     isFreshWater?: boolean,
-    allowSelfArcane?: boolean
+    allowSelfArcane?: boolean,
+    skipBloodPact = false
   ): void {
     if (!wiz.alive) return;
     if (wiz.invulnTurns > 0) {
@@ -3024,6 +4106,23 @@ export class MatchEngine {
       return;
     }
 
+    if (wiz.darkDefencesActive && dmg > 0 && !pierceShield) {
+      const sacrifices = this.minions.filter(
+        (m) => m.alive && m.ownerId === wiz.id && m.spellId !== 'summon-kraken'
+      );
+      for (const sm of sacrifices) {
+        if (dmg <= 0) break;
+        const absorbed = Math.min(sm.hp, dmg);
+        sm.hp -= absorbed;
+        dmg -= absorbed;
+        this.spawnFloatingText(sm.x, sm.y - 18, `-${absorbed} Def`, '#a855f7');
+        if (sm.hp <= 0) {
+          sm.hp = 0;
+          sm.alive = false;
+        }
+      }
+    }
+
     if (!pierceShield && wiz.shield > 0) {
       const blocked = Math.min(wiz.shield, dmg);
       wiz.shield -= blocked;
@@ -3031,13 +4130,91 @@ export class MatchEngine {
     }
 
     if (dmg > 0) {
+      if ((wiz.fusionTurns ?? 0) > 0) {
+        wiz.fusionTurns = 0;
+        this.spawnFloatingText(wiz.x, wiz.y - 34, 'Fusion Broken!', '#818cf8');
+      }
+      if (!skipBloodPact && (wiz.harmonyTurns ?? 0) > 0 && dmg >= 2) {
+        const allies = this.minions.filter((m) => m.alive && m.ownerId === wiz.id);
+        if (allies.length > 0) {
+          const shareTotal = Math.floor(dmg / 2);
+          const perAlly = Math.max(1, Math.floor(shareTotal / allies.length));
+          let absorbed = 0;
+          for (const ally of allies) {
+            if (absorbed >= shareTotal) break;
+            const take = Math.min(ally.hp, perAlly);
+            if (take > 0) {
+              ally.hp -= take;
+              absorbed += take;
+              this.spawnFloatingText(ally.x, ally.y - 18, `-${take} Harmony`, '#84cc16');
+              if (ally.hp <= 0) {
+                ally.hp = 0;
+                ally.alive = false;
+              }
+            }
+          }
+          dmg -= absorbed;
+        } else {
+          const teamMate = this.wizards.find(
+            (w) => w.alive && w.id !== wiz.id && w.team === wiz.team
+          );
+          if (teamMate) {
+            const share = Math.floor(dmg / 2);
+            dmg -= share;
+            this.damageWizard(teamMate, share, attackerId, element, true, spellId, false, false, true);
+          }
+        }
+      }
+      if (!skipBloodPact && wiz.bloodPactPartnerId) {
+        const partner = this.wizards.find((w) => w.id === wiz.bloodPactPartnerId && w.alive);
+        if (partner && dmg >= 2) {
+          const share = Math.floor(dmg / 2);
+          dmg -= share;
+          this.damageWizard(partner, share, attackerId, element, true, spellId, false, false, true);
+        }
+      }
       wiz.hp -= dmg;
-      this.spawnFloatingText(wiz.x, wiz.y - 24, `-${dmg}`, '#ef4444');
+      wiz.hitFlashFrames = 10;
+      if (wiz.entangled) {
+        wiz.entangled = false;
+        this.spawnFloatingText(wiz.x, wiz.y - 38, 'Freed!', '#4ade80');
+      }
+      if (wiz.flying && !wiz.shiningPowerActive) {
+        wiz.flying = false;
+        wiz.flightExpiresAtTurnEnd = false;
+        this.spawnFloatingText(wiz.x, wiz.y - 34, 'Grounded!', '#7dd3fc');
+      }
+      this.spawnFloatingText(wiz.x, wiz.y - 26, `-${dmg}`, dmg >= 35 ? '#fde047' : '#ef4444');
       const attacker = this.wizards.find((a) => a.id === attackerId);
       if (attacker && attacker.id !== wiz.id) {
         attacker.damageDealt += dmg;
+        if (attacker.lichForm && attacker.alive) {
+          const lh = Math.min(attacker.maxHp - attacker.hp, Math.max(1, Math.round(dmg * 0.4)));
+          if (lh > 0) {
+            attacker.hp += lh;
+            this.spawnFloatingText(attacker.x, attacker.y - 28, `+${lh} Lich`, '#c084fc');
+          }
+        }
+        const hasHemo = this.minions.some(
+          (m) => m.alive && m.ownerId === attacker.id && m.spellId === 'summon-hemogoblin'
+        );
+        if (hasHemo && attacker.alive) {
+          const rawH = Math.max(1, Math.round(dmg * 0.2));
+          const halved = (attacker.healingHalvedTurns ?? 0) > 0 ? Math.max(1, Math.floor(rawH / 2)) : rawH;
+          const hl = Math.min(attacker.maxHp - attacker.hp, halved);
+          if (hl > 0) {
+            attacker.hp += hl;
+            this.spawnFloatingText(attacker.x, attacker.y - 30, `+${hl} Hemo`, '#fb7185');
+          }
+        }
         const tally = (this.elementDamageBy[attacker.id] ??= {});
         tally[element] = (tally[element] ?? 0) + dmg;
+        // Book of Blood Retribution reflects 50% (up to 50) back to attacker
+        if (wiz.retributionTurns > 0 && attacker.alive) {
+          const reflected = Math.min(50, Math.max(1, Math.round(dmg * 0.5)));
+          attacker.hp = Math.max(1, attacker.hp - reflected);
+          this.spawnFloatingText(attacker.x, attacker.y - 26, `-${reflected} Retrib`, '#fb7185');
+        }
       }
       this.addLog(`${wiz.name} took ${dmg} ${element} damage.`, 'damage');
     } else {
@@ -3056,7 +4233,16 @@ export class MatchEngine {
     this.emitSound({ type: 'splash' });
     this.spawnBurst(wiz.x, this.waterY, '#38bdf8', 24);
     this.spawnFloatingText(wiz.x, this.waterY - 24, 'Drowned!', '#38bdf8');
-    this.addLog(`${wiz.name} fell into the ${this.terrain.palette.liquidTop} depths!`, 'warn');
+    const ms = this.terrain.mapStyle;
+    const liquidName =
+      ms === 'volcano' || ms === 'dark-fortress'
+        ? 'lava'
+        : ms === 'murky-swamp' || ms === 'alien-world' || ms === 'wasteland'
+          ? 'acid'
+          : ms === 'space-nexus' || ms === 'cosmos-void' || ms === 'arcane-crystals' || ms === 'ghostly-halls'
+            ? 'void'
+            : 'water';
+    this.addLog(`${wiz.name} fell into the ${liquidName} depths!`, 'warn');
     this.checkWinCondition();
   }
 
@@ -3106,6 +4292,10 @@ export class MatchEngine {
   private endTurnImpl(): void {
     if (this.phase === 'finished') return;
     const endingWiz = this.getActiveWizard();
+    if (endingWiz?.flightExpiresAtTurnEnd) {
+      endingWiz.flying = false;
+      endingWiz.flightExpiresAtTurnEnd = false;
+    }
     if (endingWiz && this.turnNumber === 1) {
       for (const t of this.towers) {
         if (t.alive && t.isWatchtower && t.ownerId === endingWiz.id && t.crumbleOnTurn === 1) {
@@ -3164,6 +4354,8 @@ export class MatchEngine {
       return;
     }
 
+    this.damageCapUsage.clear();
+
     // Tick active wizard's cooldowns & buffs (only from Turn 1 onward)
     if (this.turnNumber >= 1) {
       for (const k of Object.keys(active.cooldowns)) {
@@ -3172,15 +4364,69 @@ export class MatchEngine {
       if (active.invulnTurns > 0) active.invulnTurns -= 1;
       if (active.energiserTurns > 0) active.energiserTurns -= 1;
       if (active.flameShieldTurns > 0) active.flameShieldTurns -= 1;
+      active.flameShieldSuppressed = false;
+      active.stormShieldZappedIds = [];
       if (active.windShieldTurns > 0) active.windShieldTurns -= 1;
       if (active.staticShieldTurns > 0) active.staticShieldTurns -= 1;
       if (active.stormShieldTurns > 0) active.stormShieldTurns -= 1;
       if (active.bearFormTurns > 0) active.bearFormTurns -= 1;
       if (active.santaFormTurns > 0) active.santaFormTurns -= 1;
-      if (active.apparitionTurns > 0) active.apparitionTurns -= 1;
+      if (active.apparitionTurns > 0) {
+        active.apparitionTurns -= 1;
+        if (active.apparitionTurns === 0 && !active.shiningPowerActive) {
+          active.flying = false;
+        }
+      }
+      if (active.glideTurns && active.glideTurns > 0) active.glideTurns -= 1;
+      if (active.healingHalvedTurns && active.healingHalvedTurns > 0) active.healingHalvedTurns -= 1;
+      if (active.retributionTurns > 0) active.retributionTurns -= 1;
       if (active.zeroShieldTurns > 0) active.zeroShieldTurns -= 1;
       if (active.frozenTurns > 0) active.frozenTurns -= 1;
       if (active.chilledTurns > 0) active.chilledTurns -= 1;
+      if ((active.harmonyTurns ?? 0) > 0) active.harmonyTurns! -= 1;
+      if ((active.gravityDebuffTurns ?? 0) > 0) active.gravityDebuffTurns! -= 1;
+      if ((active.gravityWellTurns ?? 0) > 0) active.gravityWellTurns! -= 1;
+
+      if (active.sandsOfTimeTarget) {
+        const dest = active.sandsOfTimeTarget;
+        active.sandsOfTimeTarget = null;
+        this.spawnBurst(active.x, active.y, '#fbbf24', 12);
+        active.x = dest.x;
+        active.y = dest.y;
+        active.vx = 0;
+        active.vy = 0;
+        active.grounded = false;
+        this.spawnBurst(active.x, active.y, '#fbbf24', 16);
+        this.spawnFloatingText(active.x, active.y - 28, 'Sands of Time!', '#fbbf24');
+      }
+
+      if ((active.fusionTurns ?? 0) > 0) {
+        active.fusionTurns! -= 1;
+        const fHeal = Math.min(active.maxHp - active.hp, 10);
+        if (fHeal > 0) {
+          active.hp += fHeal;
+          this.spawnFloatingText(active.x, active.y - 26, `+${fHeal} Fusion`, '#818cf8');
+        }
+      }
+
+      if ((active.sandMiteHostDmg ?? 0) > 0) {
+        const miteDmg = active.sandMiteHostDmg!;
+        active.hp -= miteDmg;
+        this.spawnFloatingText(active.x, active.y - 28, `-${miteDmg} Sand Mite`, '#eab354');
+        active.sandMiteHostDmg = Math.min(25, miteDmg + 5);
+        if (active.hp <= 0) {
+          this.handleWizardDeath(active, active.sandMiteOwnerId ?? 'sand-mite', 'arcane');
+        }
+      }
+
+      if (active.infectedTurns && active.infectedTurns > 0) {
+        active.infectedTurns -= 1;
+        active.hp -= 15;
+        this.spawnFloatingText(active.x, active.y - 28, '-15 Infected', '#be123c');
+        if (active.hp <= 0) {
+          this.handleWizardDeath(active, active.infectedOwnerId ?? 'infection', 'blood');
+        }
+      }
 
       if (active.bleedTurns > 0) {
         active.bleedTurns -= 1;
@@ -3196,6 +4442,13 @@ export class MatchEngine {
         const gain = active.familiarLevel;
         active.shield = Math.min(50, active.shield + gain);
       }
+      if (active.shiningPowerActive) {
+        const shineHeal = Math.min(active.maxHp - active.hp, 10);
+        if (shineHeal > 0) {
+          active.hp += shineHeal;
+          this.spawnFloatingText(active.x, active.y - 26, `+${shineHeal} Light`, '#fef08a');
+        }
+      }
     }
 
     active.lastTurnSnapshot = {
@@ -3206,11 +4459,39 @@ export class MatchEngine {
     };
 
     if (this.turnNumber >= 1) {
-      // Reset active player's minions for direct C/N control & apply -5 HP Undead decay
+      // Tick Curse of Death timers & reset active player's Water Troll per-turn contact list
+      for (const m of this.minions) {
+        if (!m.alive) continue;
+        if (m.curseTurns && m.curseTurns > 0) {
+          m.curseTurns -= 1;
+          if (m.curseTurns <= 0) m.cursedByOwnerId = null;
+        }
+        if (m.ownerId === active.id) {
+          m.waterTrollHitIds = [];
+        }
+      }
+      // Reset active player's minions for direct C/N control & apply regen / decay / totem carve
       for (const m of this.minions) {
         if (!m.alive || m.ownerId !== active.id) continue;
         m.actedThisTurn = false;
         m.spawnedThisTurn = false;
+        if (m.regenPerTurn && m.regenPerTurn > 0 && m.hp < m.maxHp) {
+          m.hp = Math.min(m.maxHp, m.hp + m.regenPerTurn);
+        }
+        if (m.spellId === 'summon-sand-mite') {
+          m.unhostedTurns = (m.unhostedTurns ?? 0) + 1;
+        }
+        if (m.spellId === 'summon-dark-totem') {
+          this.terrain.carveCircle(m.x, m.y + 8, 22);
+        }
+        if (m.infectedTurns && m.infectedTurns > 0) {
+          m.infectedTurns -= 1;
+          m.hp -= 15;
+          if (m.hp <= 0) {
+            m.hp = 0;
+            m.alive = false;
+          }
+        }
         if (m.classification === 'undead') {
           m.hp -= 5;
           this.spawnFloatingText(m.x, m.y - 18, '-5 Undead', '#a855f7');
@@ -3237,7 +4518,86 @@ export class MatchEngine {
     this.turnDelayRemaining = this.settings.turnDelaySeconds;
     this.usingCountdownBank = false;
     this.cycleIndex = 0;
-    this.phase = 'aiming';
+
+    // Arcane Tower glyph absorption & Flame Wall reactivation + Volcano turn eruption for active wizard
+    if (this.turnNumber >= 1) {
+      for (const twr of this.towers) {
+        if (twr.alive && twr.ownerId === active.id && twr.arcaneAbsorb) {
+          this.absorbNearbyGlyphsForTower(twr);
+        }
+      }
+      for (const h of this.hazards) {
+        if (h.ownerId !== active.id || h.turnsRemaining <= 0) continue;
+        if (h.kind === 'flame-wall') {
+          h.suppressedUntilOwnerTurn = false;
+          const gy = this.terrain.findGroundY(h.x, Math.max(20, h.y - 28));
+          if (gy !== null) h.y = Math.min(this.waterY - 10, gy);
+        } else if (h.kind === 'volcano') {
+          h.eruptionLevel = (h.eruptionLevel ?? 1) + 1;
+          spawnVolcanoEruption(
+            this.asBookContext(),
+            active.id,
+            h.x,
+            h.y,
+            h.eruptionLevel,
+            active.familiarBookId === 'flame' ? active.familiarLevel : 0
+          );
+          this.pendingFreeActionResolve = true;
+        } else if (h.kind === 'storm-cloud') {
+          triggerStormCloudBolts(
+            this.asBookContext(),
+            active.id,
+            h.x,
+            h.y,
+            active.familiarBookId === 'storm' ? active.familiarLevel : 0
+          );
+        } else if (h.kind === 'blizzard-cloud') {
+          spawnSnowShower(this.asBookContext(), active.id, h.x, h.y + 16, 14, 140);
+          this.pendingFreeActionResolve = true;
+        } else if (h.kind === 'rising-star') {
+          h.eruptionLevel = (h.eruptionLevel ?? 1) + 1;
+          spawnRisingStarDrop(this.asBookContext(), active.id, h.x, h.y, h.eruptionLevel);
+          this.pendingFreeActionResolve = true;
+        } else if (h.kind === 'rain-cloud') {
+          h.eruptionLevel = (h.eruptionLevel ?? 1) + 1;
+          spawnEnglishSummerRain(this.asBookContext(), active.id, h.x, h.y + 14, h.eruptionLevel);
+          this.pendingFreeActionResolve = true;
+        } else if (h.kind === 'maelstrom') {
+          h.eruptionLevel = (h.eruptionLevel ?? 1) + 1;
+          spawnMaelstromEruption(this.asBookContext(), active.id, h.x, h.y);
+          this.pendingFreeActionResolve = true;
+        } else if (h.kind === 'morning-sun') {
+          h.eruptionLevel = (h.eruptionLevel ?? 1) + 1;
+          if (h.eruptionLevel === 3 || h.eruptionLevel === 5) {
+            triggerMorningSunBeam(this.asBookContext(), active.id, h.x, h.y);
+          }
+        } else if (h.kind === 'autumn-leaves') {
+          h.suppressedUntilOwnerTurn = false;
+        } else if (h.kind === 'shooting-stars') {
+          spawnStarfireDrop(this.asBookContext(), active.id, h.x, h.y, 3, 28);
+          this.pendingFreeActionResolve = true;
+        } else if (h.kind === 'supernova') {
+          h.eruptionLevel = (h.eruptionLevel ?? 1) + 1;
+          spawnSupernovaWave(this.asBookContext(), active.id, h.x, h.y, h.eruptionLevel);
+          this.pendingFreeActionResolve = true;
+        } else if (h.kind === 'collision-course') {
+          spawnStarfireDrop(this.asBookContext(), active.id, h.x, h.y, 2, 25);
+          this.pendingFreeActionResolve = true;
+        } else if (h.kind === 'dark-matter-echo') {
+          this.applyExplosion(h.x, h.y, h.radius, h.damage, -8, active.id, 'arcane', false);
+          h.turnsRemaining = 0;
+        } else if (h.kind === 'pyramid') {
+          firePyramidBeam(this.asBookContext(), active.id, h.x, h.y);
+        } else if (h.kind === 'sandstorm-wave') {
+          spawnSandstormWave(this.asBookContext(), active.id, h.vortexDirection ?? 1, 15);
+          this.pendingFreeActionResolve = true;
+        } else if (h.kind === 'prickly-barrier') {
+          h.radius = Math.min(68, h.radius + 6);
+        }
+      }
+    }
+
+    this.phase = this.projectiles.length > 0 ? 'resolving' : 'aiming';
     this.selectFirstCastableSpell();
     this.checkWinCondition();
     this.captureFullTurnSnapshot();
@@ -3285,10 +4645,16 @@ export class MatchEngine {
       if (!t.alive) continue;
       if (t.healPerTurn > 0) {
         t.hp = Math.min(t.maxHp, t.hp + t.healPerTurn);
-        const owner = this.wizards.find((w) => w.id === t.ownerId && w.alive);
-        if (owner && Math.abs(owner.x - t.x) < 28) {
-          owner.hp = Math.min(owner.maxHp, owner.hp + t.healPerTurn);
+        if (t.spellId === 'castle-of-light') {
+          const owner = this.wizards.find((w) => w.id === t.ownerId && w.alive);
+          if (owner && Math.abs(owner.x - t.x) < 28) {
+            owner.hp = Math.min(owner.maxHp, owner.hp + t.healPerTurn);
+          }
         }
+      }
+      if ((t.decayPerTurn ?? 0) > 0 && t.hp > 1) {
+        t.hp = Math.max(1, t.hp - t.decayPerTurn!);
+        this.spawnFloatingText(t.x, t.y - 28, `-${t.decayPerTurn} Decay`, '#eab354');
       }
     }
 
@@ -3325,7 +4691,8 @@ export class MatchEngine {
         }
       }
       for (const m of this.minions) {
-        if (!m.alive || m.id === src.sourceId || m.ownerId === src.ownerId) continue;
+        if (!m.alive || m.id === src.sourceId) continue;
+        if (m.ownerId === src.ownerId && !m.undead) continue;
         if (Math.hypot(m.x - src.x, m.y - src.y) <= src.radius + m.radius) {
           this.damageMinion(m, src.damage, src.ownerId, 'death', 0, src.x);
         }
@@ -3336,24 +4703,96 @@ export class MatchEngine {
     const nextHazards: HazardEntity[] = [];
     for (const h of this.hazards) {
       h.turnsRemaining -= 1;
-      for (const wiz of this.wizards) {
-        if (!wiz.alive) continue;
-        const d = Math.hypot(wiz.x - h.x, wiz.y - h.y);
-        if (h.kind === 'black-hole' && d < h.radius * 1.5) {
-          const pullAng = Math.atan2(h.y - wiz.y, h.x - wiz.x);
-          wiz.vx += Math.cos(pullAng) * 4.5;
-          wiz.vy += Math.sin(pullAng) * 4.5 - 1.5;
-          wiz.grounded = false;
+      if (
+        h.kind !== 'napalm' &&
+        h.kind !== 'flame-wall' &&
+        h.kind !== 'volcano' &&
+        h.kind !== 'storm-cloud' &&
+        h.kind !== 'blizzard-cloud' &&
+        h.kind !== 'static-orb' &&
+        h.kind !== 'rising-star' &&
+        h.kind !== 'natures-wrath' &&
+        h.kind !== 'rain-cloud' &&
+        h.kind !== 'maelstrom' &&
+        h.kind !== 'static-field' &&
+        h.kind !== 'morning-sun' &&
+        h.kind !== 'autumn-leaves' &&
+        h.kind !== 'magical-barrier' &&
+        h.kind !== 'blood-mist' &&
+        h.kind !== 'prickly-barrier' &&
+        h.kind !== 'grove-renewal' &&
+        h.kind !== 'shooting-stars' &&
+        h.kind !== 'supernova' &&
+        h.kind !== 'dark-matter-echo' &&
+        h.kind !== 'pyramid' &&
+        h.kind !== 'collision-course' &&
+        h.kind !== 'sandstorm-wave'
+      ) {
+        for (const wiz of this.wizards) {
+          if (!wiz.alive) continue;
+          const d = Math.hypot(wiz.x - h.x, wiz.y - h.y);
+          if (h.kind === 'black-hole' && d < h.radius * 1.5) {
+            const pullAng = Math.atan2(h.y - wiz.y, h.x - wiz.x);
+            wiz.vx += Math.cos(pullAng) * 4.5;
+            wiz.vy += Math.sin(pullAng) * 4.5 - 1.5;
+            wiz.grounded = false;
+          }
+          if (d <= h.radius + 14) {
+            this.damageWizard(wiz, h.damage, h.ownerId, h.element, false);
+          }
         }
-        if (d <= h.radius + 14) {
-          this.damageWizard(wiz, h.damage, h.ownerId, h.element, false);
+        for (const m of this.minions) {
+          if (!m.alive) continue;
+          const d = Math.hypot(m.x - h.x, m.y - h.y);
+          if (d <= h.radius + m.radius) {
+            this.damageMinion(m, h.damage, h.ownerId, h.element, 0, h.x);
+          }
         }
-      }
-      for (const m of this.minions) {
-        if (!m.alive) continue;
-        const d = Math.hypot(m.x - h.x, m.y - h.y);
-        if (d <= h.radius + m.radius) {
-          this.damageMinion(m, h.damage, h.ownerId, h.element, 0, h.x);
+        if (h.kind === 'black-hole') {
+          for (const t of this.towers) {
+            if (t.alive && Math.hypot(t.x - h.x, t.y - h.y) <= h.radius + 20) {
+              const res = applyTowerDamage(t, h.damage, h.element);
+              if (res.destroyed) {
+                this.spawnBurst(t.x, t.y, t.color, 18);
+              }
+            }
+          }
+        }
+      } else if (h.kind === 'grove-renewal') {
+        for (const wiz of this.wizards) {
+          if (wiz.alive && Math.hypot(wiz.x - h.x, wiz.y - h.y) <= h.radius + 14) {
+            const cap = (wiz.healingHalvedTurns ?? 0) > 0 ? 10 : 20;
+            const heal = Math.min(wiz.maxHp - wiz.hp, cap);
+            if (heal > 0) {
+              wiz.hp += heal;
+              this.spawnFloatingText(wiz.x, wiz.y - 24, `+${heal} Grove`, '#4ade80');
+            }
+          }
+        }
+        for (const m of this.minions) {
+          if (m.alive && Math.hypot(m.x - h.x, m.y - h.y) <= h.radius + m.radius) {
+            m.hp = Math.min(m.maxHp, m.hp + 20);
+          }
+        }
+      } else if (h.kind === 'blood-mist') {
+        for (const wiz of this.wizards) {
+          if (wiz.alive && Math.hypot(wiz.x - h.x, wiz.y - h.y) <= h.radius + 14) {
+            if (wiz.lichForm) {
+              this.damageWizard(wiz, 15, h.ownerId, 'light', false);
+            } else {
+              const heal = Math.min(wiz.maxHp - wiz.hp, (wiz.healingHalvedTurns ?? 0) > 0 ? 5 : 10);
+              wiz.hp += heal;
+            }
+          }
+        }
+        for (const m of this.minions) {
+          if (m.alive && Math.hypot(m.x - h.x, m.y - h.y) <= h.radius + m.radius) {
+            if (m.undead) {
+              this.damageMinion(m, 15, h.ownerId, 'light', 0, h.x);
+            } else if (m.classification === 'living') {
+              m.hp = Math.min(m.maxHp, m.hp + 10);
+            }
+          }
         }
       }
       if (h.turnsRemaining > 0) nextHazards.push(h);
@@ -3656,8 +5095,9 @@ export class MatchEngine {
   }
 
   private checkWinCondition(): boolean {
-    if (this.settings.sandbox) return false;
+    if (this.phase === 'finished') return true;
     const living = this.wizards.filter((w) => w.alive);
+    if (this.settings.sandbox && living.length > 0) return false;
     const livingTeams = new Set(living.map((w) => w.team));
     if (living.length === 0) {
       this.phase = 'finished';
@@ -3690,6 +5130,27 @@ export class MatchEngine {
       return true;
     }
     return false;
+  }
+
+  private spawnWaterSplash(x: number, y: number, color = '#38bdf8'): void {
+    for (let i = 0; i < 16; i++) {
+      const a = -Math.PI * 0.9 + (i / 15) * Math.PI * 0.8 + (this.vfxRng() - 0.5) * 0.15;
+      const spd = 2.4 + this.vfxRng() * 4.5;
+      this.particles.push({
+        x,
+        y: y - 2,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        radius: 2.2 + this.vfxRng() * 2.8,
+        color: i % 3 === 0 ? '#e0f2fe' : color,
+        alpha: 0.95,
+        life: 24 + Math.floor(this.vfxRng() * 14),
+        maxLife: 38,
+        kind: 'droplet',
+        gravity: 0.16,
+        additive: false,
+      });
+    }
   }
 
   private spawnFloatingText(x: number, y: number, text: string, color: string): void {
@@ -3758,6 +5219,29 @@ export class MatchEngine {
         life: 18,
         maxLife: 18,
         seed: seed + 17,
+      });
+    }
+
+    // Rocks / soil debris chunks kicked up from impact
+    const debrisCount = Math.min(10, Math.max(4, Math.round(rad / 7)));
+    for (let i = 0; i < debrisCount; i++) {
+      const a = -Math.PI * 0.92 + this.vfxRng() * Math.PI * 0.84;
+      const spd = 2.2 + this.vfxRng() * 4.2;
+      this.particles.push({
+        x: x + (this.vfxRng() - 0.5) * 12,
+        y: y + (this.vfxRng() - 0.5) * 8,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 0.8,
+        radius: 2.5 + this.vfxRng() * 2.5,
+        color: i % 2 === 0 ? this.terrain.palette.fillMain : this.terrain.palette.crustColor,
+        alpha: 0.95,
+        life: 26 + Math.floor(this.vfxRng() * 14),
+        maxLife: 40,
+        kind: 'shard',
+        rotation: this.vfxRng() * Math.PI * 2,
+        spin: (this.vfxRng() - 0.5) * 0.4,
+        gravity: 0.22,
+        additive: false,
       });
     }
 
@@ -3944,9 +5428,12 @@ export class MatchEngine {
     ctx.fillStyle = rightEdgeGrad;
     ctx.fillRect(worldW, -400, 1200, worldH + 900);
 
-    // 2. Destructible Terrain Bitmap
+    // 2. Destructible Terrain Bitmap & Grounded Scenery Layer (trees, palms, tombstones, crystals)
     if (this.terrain.canvas) {
       ctx.drawImage(this.terrain.canvas, 0, 0);
+    }
+    if (this.terrain.sceneryCanvas) {
+      ctx.drawImage(this.terrain.sceneryCanvas, 0, 0);
     }
 
     // 3. Persistent Hazards, Portals & Traps
@@ -3963,7 +5450,9 @@ export class MatchEngine {
     // 5. Minions
     for (const m of this.minions) {
       if (!m.alive) continue;
-      drawMinionEntity(ctx, m, this.selectedUnitId === m.id, timeSec);
+      const crowded = this.minions.some(other => other !== m && other.alive &&
+        Math.abs(other.x - m.x) < 68 && Math.abs(other.y - m.y) < 18);
+      drawMinionEntity(ctx, m, this.selectedUnitId === m.id, timeSec, crowded);
     }
 
     // 6. Wizards
@@ -4005,12 +5494,20 @@ export class MatchEngine {
       drawWizardAuras(ctx, w, isCurrent, timeSec);
 
       // Animated Paper-Doll Wizard Outfit
-      drawWizardOutfit(ctx, w.x, w.y, w.facing, w.outfit ?? DEFAULT_WIZARD_OUTFIT, {
+      const curCfg = isCurrent ? this.combatById.get(aim.selectedSpellId) : undefined;
+      const chargeCol = curCfg
+        ? (ELEMENT_VFX[curCfg.element]?.mid ?? bookAccent)
+        : undefined;
+      const facing = isCurrent && this.phase === 'aiming' && w.controller === 'human'
+        && curCfg?.archetype.startsWith('projectile') ? (Math.cos(aim.angleRad) >= 0 ? 1 : -1) : w.facing;
+      drawWizardOutfit(ctx, w.x, w.y, facing, w.outfit ?? { ...DEFAULT_WIZARD_OUTFIT, primaryColor: w.color }, {
         primaryFallback: w.color,
         lichForm: w.lichForm,
         flying: w.flying || w.shiningPowerActive,
         walking: Math.abs(w.vx) > 0.25 && w.grounded,
         casting: isCurrent && aim.isCharging,
+        hitFlash: w.hitFlashFrames > 0 && w.hitFlashFrames % 2 === 0,
+        chargeColor: isCurrent && aim.isCharging ? chargeCol : undefined,
         timeSec,
       });
     }
@@ -4029,11 +5526,22 @@ export class MatchEngine {
       const origin = computeSpellOrigin(activeWiz.x, activeWiz.y, aim.angleRad, aim.altExtend, (x, y) =>
         this.terrain.isSolid(x, y)
       );
-      const previewPower = archetype === 'projectile-bolt' ? 90 : aim.power;
-      const launchSpeed =
-        archetype === 'projectile-bolt'
-          ? BOLT_MUZZLE_SPEED
-          : (previewPower / 100) * MAX_LAUNCH_SPEED;
+      const paths = [];
+      const ability = selectedMinion?.abilities.find(ab => ab.id === this.selectedMinionAbilityId);
+      if (aim.showTrajectory && selectedMinion && !selectedMinion.actedThisTurn &&
+          (ability?.kind === 'bolt' || ability?.kind === 'projectile')) {
+        paths.push(traceMinionShot(this, selectedMinion, ability, aim.angleRad, Math.round(aim.power)));
+      }
+      if (aim.showTrajectory && cfg && !selectedMinion && archetype?.startsWith('projectile')
+        && (archetype !== 'projectile-arrow' || aim.arrowTargetX !== null)
+        && !['frost-leap', 'vine-bridge', 'vine-whip', 'faerie-jump', 'abduction', 'chain-lightning'].includes(cfg.spell.id)) {
+        const target = { x: aim.arrowTargetX ?? aim.targetX, y: aim.arrowTargetY ?? aim.targetY };
+        const count = archetype === 'projectile-bolt' ? 1 : cfg.projectileCount;
+        for (let i = 0; i < count; i++) {
+          paths.push(traceShot(this, activeWiz, cfg, aim.angleRad, Math.round(aim.power), target,
+            aim.altExtend, aim.bombFuseSeconds, i));
+        }
+      }
       const targetValidation =
         cfg && cfg.archetype.startsWith('targeted')
           ? this.validateTargetedCast(activeWiz, aim.selectedSpellId, aim.targetX, aim.targetY)
@@ -4055,12 +5563,10 @@ export class MatchEngine {
         showTrajectory: aim.showTrajectory,
         prevShot,
         origin,
-        launchSpeed,
-        wind: this.wind,
-        gravityScale: cfg?.gravityScale ?? 1,
-        windScale: cfg?.windScale ?? 0.45,
+        paths,
+        summons: cfg?.archetype === 'minion' ? this.summonPositions(activeWiz, cfg.spell, aim.targetX, aim.targetY) : [],
+        tint: cfg ? ELEMENT_VFX[cfg.element].mid : '#ffd447',
         blastRadius: cfg?.blastRadius ?? 36,
-        isSolid: (x, y) => this.terrain.isSolid(x, y),
         targetValidation,
         timeSec,
       });
@@ -4087,14 +5593,19 @@ export class MatchEngine {
     drawEnhancedParticles(ctx, this.particles);
 
     for (const ft of this.floatingTexts) {
+      const progress = 1 - ft.life / ft.maxLife;
+      const pop = progress < 0.18 ? 0.85 + (progress / 0.18) * 0.3 : 1.0;
       ctx.save();
-      ctx.globalAlpha = Math.min(1, ft.life / 20);
-      ctx.font = 'bold 13px sans-serif';
+      ctx.translate(ft.x, ft.y);
+      ctx.scale(pop, pop);
+      ctx.globalAlpha = Math.min(1, ft.life / 16);
+      ctx.font = ft.text.startsWith('-') ? '900 14px sans-serif' : 'bold 13px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#090b16';
-      ctx.fillText(ft.text, ft.x + 1, ft.y + 1);
+      ctx.lineWidth = 3.4;
+      ctx.strokeStyle = '#090b16';
+      ctx.strokeText(ft.text, 0, 0);
       ctx.fillStyle = ft.color;
-      ctx.fillText(ft.text, ft.x, ft.y);
+      ctx.fillText(ft.text, 0, 0);
       ctx.restore();
     }
 
@@ -4102,6 +5613,9 @@ export class MatchEngine {
     drawLiquidPlane(ctx, this.waterY, worldW, worldH, palette, this.settings.mapStyle, timeSec);
 
     ctx.restore();
+
+    // 11. Screen-space Biome / Season Weather Atmosphere
+    drawAmbientWeather(ctx, this.settings.mapStyle, this.arenaSeason, viewWidth, viewHeight, timeSec);
   }
 
   renderMinimap(canvas: HTMLCanvasElement, camX: number, camY: number, viewW: number, viewH: number, zoom: number): void {
@@ -4130,7 +5644,7 @@ export class MatchEngine {
 
     const active = this.getActiveWizard();
     for (const w of this.wizards) {
-      if (!w.alive) continue;
+      if (!w.alive || (this.settings.ntps && this.turnNumber === 0 && active && w.team !== active.team)) continue;
       ctx.fillStyle = w.color;
       ctx.strokeStyle = active?.id === w.id ? '#ffd447' : '#090b16';
       ctx.lineWidth = 1.5;
@@ -4140,6 +5654,8 @@ export class MatchEngine {
       ctx.stroke();
     }
 
+    ctx.fillStyle = '#fff6a3';
+    for (const p of this.projectiles) ctx.fillRect(p.x * sx - 1, p.y * sy - 1, 3, 3);
     // Camera viewport box
     const vw = (viewW / zoom) * sx;
     const vh = (viewH / zoom) * sy;

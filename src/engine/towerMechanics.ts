@@ -17,6 +17,9 @@ export interface TowerSpec {
   dispelAura: boolean;
   isWatchtower: boolean;
   crumbleOnTurn: number | null;
+  flatDamageReduction?: number;
+  sandImmune?: boolean;
+  decayPerTurn?: number;
 }
 
 const TOWER_SPECS: Record<string, TowerSpec> = {
@@ -38,7 +41,7 @@ const TOWER_SPECS: Record<string, TowerSpec> = {
   },
   fortress: {
     name: 'Fortress',
-    baseHp: 175,
+    baseHp: 100,
     width: 38,
     height: 58,
     healPerTurn: 0,
@@ -51,10 +54,11 @@ const TOWER_SPECS: Record<string, TowerSpec> = {
     dispelAura: false,
     isWatchtower: false,
     crumbleOnTurn: null,
+    flatDamageReduction: 5,
   },
   'ice-castle': {
     name: 'Ice Castle',
-    baseHp: 100,
+    baseHp: 75,
     width: 36,
     height: 56,
     healPerTurn: 0,
@@ -102,7 +106,7 @@ const TOWER_SPECS: Record<string, TowerSpec> = {
   },
   'nature-sanctuary': {
     name: 'Sanctuary',
-    baseHp: 100,
+    baseHp: 75,
     width: 36,
     height: 56,
     healPerTurn: 0,
@@ -118,7 +122,7 @@ const TOWER_SPECS: Record<string, TowerSpec> = {
   },
   'clock-tower': {
     name: 'Clock Tower',
-    baseHp: 100,
+    baseHp: 75,
     width: 34,
     height: 56,
     healPerTurn: 0,
@@ -166,7 +170,7 @@ const TOWER_SPECS: Record<string, TowerSpec> = {
   },
   macair: {
     name: 'MACAIR',
-    baseHp: 100,
+    baseHp: 50,
     width: 36,
     height: 56,
     healPerTurn: 0,
@@ -175,14 +179,14 @@ const TOWER_SPECS: Record<string, TowerSpec> = {
     arcaneAbsorb: false,
     snowHeal: false,
     floatingAscent: true,
-    canRoll: false,
+    canRoll: true,
     dispelAura: false,
     isWatchtower: false,
     crumbleOnTurn: null,
   },
   'sand-castle': {
     name: 'Sand Castle',
-    baseHp: 110,
+    baseHp: 100,
     width: 36,
     height: 56,
     healPerTurn: 0,
@@ -195,13 +199,15 @@ const TOWER_SPECS: Record<string, TowerSpec> = {
     dispelAura: false,
     isWatchtower: false,
     crumbleOnTurn: null,
+    sandImmune: true,
+    decayPerTurn: 25,
   },
   'snow-globe': {
     name: 'Snow Globe',
-    baseHp: 120,
+    baseHp: 75,
     width: 36,
     height: 56,
-    healPerTurn: 5,
+    healPerTurn: 10,
     hasDecayAura: false,
     quakeImmune: false,
     arcaneAbsorb: false,
@@ -285,6 +291,10 @@ export function createTowerEntity(
   if (spellId === 'arcane-tower' && owner.familiarBookId === 'arcane') {
     startHp = owner.familiarLevel >= 5 ? 75 : owner.familiarLevel >= 3 ? 50 : 25;
   }
+  if (spellId === 'sand-castle' && owner.sandbagBonusHp && owner.sandbagBonusHp > 0) {
+    startHp = Math.min(125, startHp + owner.sandbagBonusHp);
+    owner.sandbagBonusHp = 0;
+  }
 
   return {
     id,
@@ -298,7 +308,7 @@ export function createTowerEntity(
     width: spec.width,
     height: spec.height,
     hp: startHp,
-    maxHp: spellId === 'arcane-tower' ? 100 : startHp,
+    maxHp: spellId === 'arcane-tower' ? 100 : spellId === 'sand-castle' ? 125 : startHp,
     healPerTurn: spec.healPerTurn,
     hasDecayAura: spec.hasDecayAura,
     quakeImmune: spec.quakeImmune,
@@ -309,6 +319,9 @@ export function createTowerEntity(
     dispelAura: spec.dispelAura,
     isWatchtower: spec.isWatchtower,
     crumbleOnTurn: spec.crumbleOnTurn,
+    flatDamageReduction: spec.flatDamageReduction,
+    sandImmune: spec.sandImmune,
+    decayPerTurn: spec.decayPerTurn,
     color,
     alive: true,
   };
@@ -346,7 +359,12 @@ export function applyTowerDamage(
     return { healed: heal, damageDealt: 0, destroyed: false };
   }
 
-  const dmg = element === 'stone' ? rawDmg * 2 : rawDmg;
+  if (tower.sandImmune && element === 'stone') {
+    return { healed: 0, damageDealt: 0, destroyed: false };
+  }
+
+  const raw = element === 'stone' ? rawDmg * 2 : rawDmg;
+  const dmg = tower.flatDamageReduction ? Math.max(1, raw - tower.flatDamageReduction) : raw;
   tower.hp -= dmg;
   if (tower.hp <= 0) {
     tower.hp = 0;
