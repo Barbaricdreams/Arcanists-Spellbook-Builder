@@ -688,7 +688,7 @@ const MINION_SPECS: Record<string, MinionSpec> = {
     immunities: [],
     healedBy: [],
     abilities: [
-      DEFAULT_PROJECTILE('waterlord-wave', 'Tidal Orb', 34, 'water', 36, 10.5),
+      DEFAULT_PROJECTILE('water-ball', 'Water Ball', 6, 'water', 26, 10.5, 'Splits into bouncing fresh water. Skim the surface for twice the spray.'),
       DEFAULT_MELEE('waterlord-slam', 'Tsunami Slam', 30, 'water', 11),
     ],
   },
@@ -710,7 +710,7 @@ const MINION_SPECS: Record<string, MinionSpec> = {
     healedBy: [],
     abilities: [
       DEFAULT_MELEE('kraken-crush', 'Tentacle Latch', 40, 'water', 9.5, 'Crushes and latches onto nearby units.'),
-      DEFAULT_PROJECTILE('kraken-spout', 'From the Depths', 35, 'water', 38, 8.5, 'Launches heavy ship cannons from the depths.'),
+      DEFAULT_PROJECTILE('water-ball', 'Water Ball', 6, 'water', 26, 10.5, 'Splits into bouncing fresh water. Skim the surface for twice the spray.'),
     ],
   },
   'recall-device': {

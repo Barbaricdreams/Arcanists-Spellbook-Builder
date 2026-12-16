@@ -1,7 +1,7 @@
 import {
   advanceFlight, escapedSky, boltVelocity, launchVelocity, minionLaunch,
   traceMinionShot, traceShot, findUnitContact, MAX_FLIGHT_FRAMES,
-  reboundTerrain, reboundTower, reboundUnit,
+  reboundTerrain, reboundTower, reboundUnit, waterSpray,
 } from './flight';
 import { isLevel3Unlocked } from '../utils/rules';
 import type { Spell, Spellbook } from '../types/spells';
@@ -724,13 +724,30 @@ export class MatchEngine {
     };
   }
 
+  // Prefer an equipped, ready Gate. Sands casts immediately only during recovery.
+  waterRecoverySpell(w: WizardEntity): 'arcane-gate' | 'sands-of-time' {
+    const ready = (id: string) => {
+      if (!w.spellIds.includes(id) && !w.familiarSpells.includes(id)) return false;
+      const cfg = this.combatById.get(id);
+      return cfg && (this.settings.sandbox || (
+        !(w.cooldowns[id] > 0) &&
+        this.turnNumber > cfg.initialCooldown &&
+        (cfg.maxCharges < 0 || (w.chargesUsed[id] ?? 0) < cfg.maxCharges)
+      ));
+    };
+    if (this.turnNumber > 0 && !ready('arcane-gate') && ready('sands-of-time')) return 'sands-of-time';
+    // Keep the temporary recovery slot for players without either spell.
+    return 'arcane-gate';
+  }
+
   canWizardCastSpell(wizard: WizardEntity, spellId: string): { ok: boolean; reason?: string } {
     const spell = this.spellById.get(spellId);
     const cfg = this.combatById.get(spellId);
     if (!spell || !cfg) return { ok: false, reason: 'Unknown spell' };
     if (!wizard.alive) return { ok: false, reason: 'Defeated' };
     if (wizard.inWater) {
-      return spellId === 'arcane-gate' ? { ok: true } : { ok: false, reason: 'Use Arcane Gate to leave the water' };
+      const rescue = this.waterRecoverySpell(wizard);
+      return spellId === rescue ? { ok: true } : { ok: false, reason: `Use ${this.spellById.get(rescue)?.name} to leave the water` };
     }
     if (this.turnNumber !== 0 && !wizard.spellIds.includes(spellId) && !wizard.familiarSpells.includes(spellId)) {
       return { ok: false, reason: 'Not equipped' };
@@ -911,7 +928,7 @@ export class MatchEngine {
     const w = this.getActiveWizard();
     if (!w) return;
     if (this.turnNumber === 0 || w.inWater) {
-      this.selectedSpellId = 'arcane-gate';
+      this.selectedSpellId = this.waterRecoverySpell(w);
       return;
     }
     const allAvailable = [...w.spellIds, ...w.familiarSpells];
@@ -1491,9 +1508,9 @@ export class MatchEngine {
 
     // Record usage & book cast count
     w.spellsCast += 1;
-    const recovery = w.inWater && spellId === 'arcane-gate';
+    const recovery = !!w.inWater;
     // Temporary recovery access never adds a slot to the equipped loadout.
-    if (this.turnNumber !== 0 && (!recovery || w.spellIds.includes('arcane-gate'))) {
+    if (this.turnNumber !== 0 && (!recovery || w.spellIds.includes(spellId) || w.familiarSpells.includes(spellId))) {
       w.chargesUsed[spellId] = (w.chargesUsed[spellId] ?? 0) + 1;
       if (!this.settings.sandbox && cfg.cooldownTurns > 0) {
         w.cooldowns[spellId] = cfg.cooldownTurns + 1;
@@ -1561,7 +1578,7 @@ export class MatchEngine {
     };
 
     // Modular 17-Book signature dispatch
-    const bookResult = dispatchBookCast(this.asBookContext(), {
+    const bookResult = recovery ? 'fallback' : dispatchBookCast(this.asBookContext(), {
       caster: w,
       spell,
       cfg,
@@ -1799,7 +1816,7 @@ export class MatchEngine {
         if (recovery) {
           w.inWater = false;
           w.flying = w.shiningPowerActive;
-          this.addLog(`${w.name} returned from the water with Arcane Gate.`, 'info');
+          this.addLog(`${w.name} returned from the water with ${spell.name}.`, 'info');
         }
         const origX = w.x;
         const origY = w.y;
@@ -2326,7 +2343,10 @@ export class MatchEngine {
         this.projectiles.push({
           id: this.nextId('mproj'),
           ...minionLaunch(m, angleRad, power),
-          spellId: m.spellId,
+          spellId: ab.id === 'water-ball' ? ab.id : m.spellId,
+          isWaterBall: ab.id === 'water-ball',
+          isFreshWater: ab.id === 'water-ball',
+          noTerrainDamage: ab.id === 'water-ball',
           name: ab.name,
           damage: ab.damage,
           healing: 0,
@@ -2497,13 +2517,10 @@ export class MatchEngine {
     });
   }
 
-  private spawnWaterDroplets(p: ProjectileEntity, count = 12, originY?: number): void {
-    const sy = originY ?? this.waterY - 6;
-    this.spawnBurst(p.x, sy, '#38bdf8', count >= 10 ? 22 : 14);
-    for (let i = 0; i < count; i++) {
-      const frac = count <= 1 ? 0.5 : i / (count - 1);
-      const a = -Math.PI * 0.88 + frac * Math.PI * 0.76;
-      const spd = 5.4 + (i % 4) * 1.1;
+  private spawnWaterDroplets(p: ProjectileEntity, surface: boolean): void {
+    const sy = surface ? this.waterY - 6 : p.y;
+    this.spawnBurst(p.x, sy, '#38bdf8', 12);
+    for (const [i, velocity] of waterSpray(p.vx, p.vy, surface).entries()) {
       this.projectiles.push({
         id: `${p.id}-drop-${i}`,
         ownerId: p.ownerId,
@@ -2511,18 +2528,18 @@ export class MatchEngine {
         name: 'Water Droplet',
         x: p.x,
         y: sy,
-        vx: roundFix(Math.cos(a) * spd),
-        vy: roundFix(Math.sin(a) * spd),
+        ...velocity,
         radius: 3.5,
         gravityScale: 0.85,
         windScale: 0.3,
-        damage: 8,
+        damage: 3,
         healing: 0,
-        blastRadius: 16,
-        knockback: 6.5,
+        blastRadius: 0,
+        knockback: 1,
         element: 'water',
         isFreshWater: true,
-        bouncesLeft: count <= 6 ? 2 : 1,
+        noTerrainDamage: true,
+        bouncesLeft: 2,
         fuseFrames: 0,
         homingStrength: 0,
         clusterCount: 0,
@@ -2718,7 +2735,7 @@ export class MatchEngine {
         if (p.trail.length > 14) p.trail.shift();
 
         // Ambient elemental trail particles (strictly visual-only RNG!)
-        if (p.ageFrames % 2 === 0 && !p.frozenByStaticShield) {
+        if (!p.isWaterDroplet && p.ageFrames % 2 === 0 && !p.frozenByStaticShield) {
           const pal = ELEMENT_VFX[p.element] ?? ELEMENT_VFX.normal;
           const trailKind: ParticleEffect['kind'] =
             p.element === 'flame'
@@ -2847,9 +2864,8 @@ export class MatchEngine {
           p.x = roundFix(p.x + p.vx / steps);
           p.y = roundFix(p.y + p.vy / steps);
 
-          // Water Ball waterline skip -> 12 bouncing water droplets
-          if (p.spellId === 'water-ball' && !p.isWaterDroplet && p.y >= this.waterY - 2) {
-            this.spawnWaterDroplets(p);
+          if (p.isWaterBall && p.y >= this.waterY - 2) {
+            this.spawnWaterDroplets(p, true);
             this.spawnWaterSplash(p.x, this.waterY, this.terrain.palette.liquidTop);
             discarded = true;
             break;
@@ -2863,7 +2879,7 @@ export class MatchEngine {
                 discarded = true;
                 break;
               }
-              this.spawnWaterSplash(p.x, this.waterY, this.terrain.palette.liquidTop);
+              if (!p.isWaterDroplet) this.spawnWaterSplash(p.x, this.waterY, this.terrain.palette.liquidTop);
             }
             discarded = true;
             break;
@@ -2899,6 +2915,7 @@ export class MatchEngine {
               p.y <= t.y + t.height / 2 + p.radius
           );
           if (hitTower) {
+            if (p.isWaterDroplet || p.spellId === 'brine-bolt') hitUnitId = hitTower.id;
             if (p.fuseFrames > 0 && !p.bounceExplodes) {
               if (!reboundTower(p, hitTower)) p.bouncesLeft = Math.max(0, p.bouncesLeft - 1);
               break;
@@ -2971,6 +2988,8 @@ export class MatchEngine {
                   );
                   this.spawnElementalExplosion(p.x, p.y, p.blastRadius * 0.9, p.element);
                 }
+              } else if (p.isWaterDroplet) {
+                discarded = true;
               } else {
                 p.vx = 0;
                 p.vy = 0;
@@ -3143,6 +3162,28 @@ export class MatchEngine {
   }
 
   private detonateProjectile(p: ProjectileEntity, hitUnitId?: string): void {
+    // Droplets and brine are contact hits. A missed shot must not splash a
+    // nearby unit, excavate the floor, or cancel a point-blank brine volley.
+    if (p.isWaterDroplet || p.spellId === 'brine-bolt') {
+      const tower = this.towers.find(t => t.id === hitUnitId);
+      const wizard = this.wizards.find(w => w.id === hitUnitId);
+      const minion = this.minions.find(m => m.id === hitUnitId);
+      if (tower) {
+        const result = applyTowerDamage(tower, p.damage, p.element);
+        if (result.destroyed) {
+          this.spawnBurst(tower.x, tower.y, tower.color, 18);
+          this.addLog(`${tower.name} shattered!`, 'info');
+        }
+      } else if (wizard) {
+        this.damageWizard(wizard, p.damage, p.ownerId, p.element, false, p.spellId, p.isFreshWater);
+      } else if (minion) {
+        this.damageMinion(minion, p.damage, p.ownerId, p.element, p.knockback, p.x);
+      } else if (p.addsTerrainRadius) {
+        this.terrain.addTerrainCircle(p.x, p.y, p.addsTerrainRadius, p.addsTerrainColor ?? '#e2e8f0');
+      }
+      this.spawnBurst(p.x, p.y, p.color, 3);
+      return;
+    }
     // Point-blank bolt self-damage safeguard: abort remaining volley shots if a bolt explodes in caster's face
     if (p.isBolt && p.volleyId) {
       const owner = this.wizards.find((w) => w.id === p.ownerId && w.alive);
@@ -3284,9 +3325,9 @@ export class MatchEngine {
       for (const m of this.minions) {
         if (!m.alive || m.team !== casterTeam) continue;
         if (m.spellId === 'summon-water-trolls' && Math.hypot(m.x - p.x, m.y - p.y) <= p.blastRadius + 22) {
-          const heal = Math.max(15, Math.round(m.hp * 0.3));
-          m.maxHp += heal;
-          m.hp += heal;
+          if ((m.hydrationStacks ?? 0) >= 2) continue;
+          m.maxHp += Math.max(15, Math.round(m.maxHp * 0.3));
+          m.hp = m.maxHp;
           m.radius = Math.min(18, m.radius + 3);
           m.hydrationStacks = Math.min(2, (m.hydrationStacks ?? 0) + 1);
           this.spawnFloatingText(m.x, m.y - 22, `Hydrated Lv${m.hydrationStacks}!`, '#38bdf8');
@@ -3295,7 +3336,7 @@ export class MatchEngine {
     }
 
     if (p.isWaterBall && !p.isWaterDroplet) {
-      this.spawnWaterDroplets(p, 6, Math.min(this.waterY - 8, p.y - 4));
+      this.spawnWaterDroplets(p, false);
     }
 
     if (p.spawnsThornMine && !directUnitHit && p.y < this.waterY - 8) {
@@ -3776,7 +3817,8 @@ export class MatchEngine {
       }
     }
 
-    this.spawnElementalExplosion(p.x, p.y, p.blastRadius || 28, p.element);
+    if (p.isWaterBall) this.spawnWaterSplash(p.x, p.y);
+    else this.spawnElementalExplosion(p.x, p.y, p.blastRadius || 28, p.visualKind === 'water' ? 'water' : p.element);
   }
 
   applyExplosion(
@@ -4243,16 +4285,18 @@ export class MatchEngine {
     wiz.standingOnUnitId = null;
     wiz.flying = false;
     wiz.flightExpiresAtTurnEnd = false;
+    const rescue = this.waterRecoverySpell(wiz);
+    const rescueName = this.spellById.get(rescue)!.name;
     if (wiz === this.getActiveWizard()) {
       this.selectedUnitId = wiz.id;
       this.selectedMinionAbilityId = null;
-      this.selectedSpellId = 'arcane-gate';
+      this.selectedSpellId = rescue;
       this.moveInput = { dx: 0, jump: 'none' };
     }
     this.emitSound({ type: 'splash' });
     this.spawnBurst(wiz.x, this.waterY, '#38bdf8', 24);
     this.spawnWaterSplash(wiz.x, this.waterY, this.terrain.palette.liquidTop);
-    this.spawnFloatingText(wiz.x, this.waterY - 24, 'Arcane Gate needed', '#7dd3fc');
+    this.spawnFloatingText(wiz.x, this.waterY - 24, `${rescueName} needed`, '#7dd3fc');
     const ms = this.terrain.mapStyle;
     const liquidName =
       ms === 'volcano' || ms === 'dark-fortress'
@@ -4262,7 +4306,7 @@ export class MatchEngine {
           : ms === 'space-nexus' || ms === 'cosmos-void' || ms === 'arcane-crystals' || ms === 'ghostly-halls'
             ? 'void'
             : 'water';
-    this.addLog(`${wiz.name} fell into the ${liquidName} depths! Use Arcane Gate to return.`, 'warn');
+    this.addLog(`${wiz.name} fell into the ${liquidName} depths! Use ${rescueName} to return.`, 'warn');
     this.emitSnapshot();
   }
 

@@ -303,7 +303,7 @@ describe('Phase 12: Wiki Mechanics — Underdark, Overlight, Nature & Seas', () 
     expect(sancTwr.hp).toBe(75);
   });
 
-  it('implements Book of Seas: Water Ball 6/12 droplets, Deluge 30x3, Brine Bolt terrain, Brine Goblin pop, Hydration Water Trolls, English Summer, Maelstrom & 1000 HP Kraken', () => {
+  it('implements Book of Seas: Water Ball 18/36 droplets, Deluge 30x3, Brine Bolt terrain, Brine Goblin pop, Hydration Water Trolls, English Summer, Maelstrom & 1000 HP Kraken', () => {
     const spells = [
       'water-ball',
       'deluge',
@@ -330,19 +330,19 @@ describe('Phase 12: Wiki Mechanics — Underdark, Overlight, Nature & Seas', () 
     expect(eng.projectiles.filter((pr) => pr.spellId === 'deluge').length).toBe(30);
     stepUntilAiming(eng);
 
-    // 2. Water Ball bursts into 6 droplets on terrain impact
+    // 2. Water Ball bursts into 18 droplets on terrain impact
     eng.activeWizardIndex = 0;
     eng.phase = 'aiming';
     expect(eng.castSpell(p1.id, 'water-ball', 0.12, 48, p2.x, p2.y)).toBe(true);
-    let sawSixDroplets = false;
+    let sawFullSpray = false;
     for (let f = 0; f < 160; f++) {
       eng.stepAccumulated(1 / 60);
-      if (eng.projectiles.filter((pr) => pr.isWaterDroplet).length === 6) {
-        sawSixDroplets = true;
+      if (eng.projectiles.filter((pr) => pr.isWaterDroplet).length === 18) {
+        sawFullSpray = true;
       }
       if (eng.phase === 'aiming' && eng.projectiles.length === 0) break;
     }
-    expect(sawSixDroplets).toBe(true);
+    expect(sawFullSpray).toBe(true);
 
     // 3. Summon Water Trolls (2x 50 HP) + Hydration enlarges & upgrades contact damage 5 -> 15
     eng.activeWizardIndex = 0;

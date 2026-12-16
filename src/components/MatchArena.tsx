@@ -801,7 +801,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         } else if (engine && hudWizardRef.current) {
           const digit = Number(e.code.replace('Digit', ''));
           const slotIdx = digit === 0 ? 9 : digit - 1;
-          const allSpells = engine.turnNumber === 0 || hudWizardRef.current.inWater ? ['arcane-gate']
+          const allSpells = engine.turnNumber === 0 || hudWizardRef.current.inWater ? [engine.waterRecoverySpell(hudWizardRef.current)]
             : [...hudWizardRef.current.spellIds, ...hudWizardRef.current.familiarSpells];
           const chosenId = allSpells[slotIdx];
           if (chosenId) handleSelectSpell(chosenId);
@@ -1553,7 +1553,9 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                 <div className="arena-tooltip-head">
                   <strong>{hoveredHotbarSpell.name}</strong>
                   <span className="game-badge">{hoveredHotbarSpell.spellType} · Lv {hoveredHotbarSpell.tier}</span>
-                  {hoveredCfg && hoveredCfg.damage > 0 && (hoveredCfg.archetype.startsWith('projectile') || hoveredCfg.archetype === 'personal-flash') ? (
+                  {hoveredCfg?.isWaterBall ? (
+                    <span className="game-badge warn">6 impact · 3 per drop</span>
+                  ) : hoveredCfg && hoveredCfg.damage > 0 && (hoveredCfg.archetype.startsWith('projectile') || hoveredCfg.archetype === 'personal-flash') ? (
                     <span className="game-badge warn">Base {hoveredCfg.damage}{hoveredCfg.projectileCount > 1 && ` × ${hoveredCfg.projectileCount}`}</span>
                   ) : hoveredHotbarSpell.damage && (
                     <span className="game-badge warn">{hoveredHotbarSpell.damage}</span>
@@ -1562,7 +1564,10 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                     <span className="game-badge" style={{ color: '#4ade80' }}>{hoveredHotbarSpell.healing}</span>
                   )}
                 </div>
-                <p className="arena-tooltip-desc">{hoveredHotbarSpell.description}</p>
+                <p className="arena-tooltip-desc">{displayWizard.inWater
+                  ? 'Teleport immediately to open space above dry land. The landing marker shows where you will touch down.'
+                  : hoveredCfg?.isWaterBall ? 'On impact, 18 droplets fan out along your shot and bounce off terrain. Skim the water to send 36 back up.'
+                  : hoveredHotbarSpell.description}</p>
                 <div className="arena-tooltip-meta">
                   {displayWizard.inWater ? <span>Recovery · Ends your turn</span> : <span>{settings.sandbox || hoveredCfg?.maxCharges === -1 ? 'Unlimited' : `${Math.max(0, (hoveredCfg?.maxCharges ?? 0) - (displayWizard.chargesUsed[hoveredHotbarSpell.id] ?? 0))} uses left`}</span>}
                   {!displayWizard.inWater && !settings.sandbox && <span>Cooldown {hoveredCfg?.cooldownTurns} turns</span>}
@@ -1734,7 +1739,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                   </button>
                 )}
 
-                {(snapshot.turnNumber === 0 || displayWizard.inWater ? ['arcane-gate'] : [...displayWizard.spellIds, ...displayWizard.familiarSpells]).map((sid, idx) => {
+                {(snapshot.turnNumber === 0 || displayWizard.inWater ? [engineRef.current?.waterRecoverySpell(displayWizard) ?? 'arcane-gate'] : [...displayWizard.spellIds, ...displayWizard.familiarSpells]).map((sid, idx) => {
                   const spell = spellById.get(sid);
                   const cfg = engineRef.current?.combatById.get(sid);
                   if (!spell || !cfg) return null;

@@ -73,10 +73,40 @@ export function drawSpellProjectile(
   p: ProjectileEntity,
   timeSec: number
 ): void {
-  const pal = ELEMENT_VFX[p.element] ?? ELEMENT_VFX.normal;
+  const pal = p.visualKind === 'water' ? ELEMENT_VFX.water : ELEMENT_VFX[p.element] ?? ELEMENT_VFX.normal;
   const angle = Math.atan2(p.vy, p.vx);
 
   ctx.save();
+
+  // Readable silhouettes even in a dense shower. No additive halos on small drops.
+  if (p.isWaterDroplet || p.spellId === 'brine-bolt') {
+    ctx.translate(p.x, p.y);
+    ctx.rotate(angle);
+    const r = p.radius;
+    const brine = p.spellId === 'brine-bolt';
+    const tail = r + Math.min(14, Math.hypot(p.vx, p.vy) * 0.95);
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = brine ? '#3b5077' : '#075985';
+    ctx.fillStyle = brine ? '#dae7fa' : '#40c9fc';
+    ctx.beginPath();
+    ctx.moveTo(-tail, 0);
+    if (brine) {
+      ctx.lineTo(0, -r);
+      ctx.lineTo(r * 1.5, 0);
+      ctx.lineTo(0, r);
+    } else {
+      ctx.arc(0, 0, r * 0.85, -1.9, 1.9);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#f2ffff';
+    ctx.beginPath();
+    ctx.ellipse(-r * 0.35, -r * 0.32, r * 0.7, r * 0.23, -0.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
 
   // Tapered luminous ribbon trail
   if (p.trail.length > 1) {
@@ -123,7 +153,33 @@ export function drawSpellProjectile(
   ctx.restore();
 
   const vk = p.visualKind;
-  if (p.arrowStage || vk === 'arrow') {
+  if (p.isWaterBall || p.isHydrationOrb || p.spellId === 'maelstrom' || p.spellId === 'oceans-fury') {
+    const salt = p.element === 'normal';
+    const r = p.radius * (p.isWaterBall || p.isHydrationOrb ? 1.6 : 1.18);
+    const glass = ctx.createRadialGradient(-0.3 * r, -0.46 * r, 0, 0, 0, r);
+    glass.addColorStop(0, '#dffcff');
+    glass.addColorStop(0.38, p.isHydrationOrb ? '#2dd4bf' : salt ? '#91b9ff' : '#39cffa');
+    glass.addColorStop(0.86, salt ? '#3349ab' : '#0069bb');
+    glass.addColorStop(1, '#71e7ff');
+    ctx.fillStyle = glass;
+    ctx.strokeStyle = '#e2fcff';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.rotate(p.ageFrames * 0.15);
+    for (let i = 0; i < 2; i++) {
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.73, 0.2, 1.65);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(r + 2, 0, 1.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#c9faff';
+      ctx.fill();
+      ctx.rotate(Math.PI);
+    }
+  } else if (p.arrowStage || vk === 'arrow') {
     // Homing / Standard Arrow: sleek shaft + barbed head + energy fletching
     ctx.rotate(angle);
     ctx.strokeStyle = '#090b16';
@@ -2478,6 +2534,20 @@ export function drawArcanistsAimOverlay(
         ctx.lineTo(path.x - 5, path.y + 5);
         ctx.stroke();
         continue;
+      }
+      if (path.spray) {
+        ctx.save();
+        ctx.strokeStyle = '#90ecff';
+        ctx.lineWidth = 1.6;
+        ctx.globalAlpha = 0.75;
+        ctx.beginPath();
+        for (let i = 0; i < path.spray.length; i += 2) {
+          const { vx, vy } = path.spray[i];
+          ctx.moveTo(path.x + vx, path.y + vy);
+          ctx.lineTo(path.x + vx * 3.3, path.y + vy * 3.3);
+        }
+        ctx.stroke();
+        ctx.restore();
       }
       if (path.end === 'impact' && archetype === 'projectile-bomb' && !selectedMinion) {
         ctx.save();

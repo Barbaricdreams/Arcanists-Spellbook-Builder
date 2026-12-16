@@ -401,19 +401,25 @@ export function stepBookEntityTriggers(ctx: BookEngineContext, activeWizardId: s
   for (const m of ctx.minions) {
     if (!m.alive || m.spellId !== 'summon-water-trolls') continue;
     const hitIds = (m.waterTrollHitIds ??= []);
+    if (hitIds.length) continue;
+    const owner = ctx.wizards.find(w => w.id === m.ownerId);
+    const safeTeam = owner?.familiarBookId === 'seas' && owner.familiarLevel > 0;
     const contactDmg = (m.hydrationStacks ?? 0) >= 2 ? 30 : (m.hydrationStacks ?? 0) >= 1 ? 15 : 5;
     for (const wiz of ctx.wizards) {
-      if (!wiz.alive || wiz.team === m.team || hitIds.includes(wiz.id)) continue;
+      if (!wiz.alive || (safeTeam && wiz.team === m.team)) continue;
       if (Math.hypot(wiz.x - m.x, wiz.y - m.y) <= m.radius + 14) {
         hitIds.push(wiz.id);
         ctx.damageWizard(wiz, contactDmg, m.ownerId, 'water', false);
+        break;
       }
     }
+    if (hitIds.length) continue;
     for (const other of ctx.minions) {
-      if (!other.alive || other.team === m.team || hitIds.includes(other.id)) continue;
+      if (!other.alive || other.id === m.id || (safeTeam && other.team === m.team)) continue;
       if (Math.hypot(other.x - m.x, other.y - m.y) <= m.radius + other.radius) {
         hitIds.push(other.id);
         ctx.damageMinion(other, contactDmg, m.ownerId, 'water', 2, m.x);
+        break;
       }
     }
   }

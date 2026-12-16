@@ -361,3 +361,200 @@ describe('Aim assist and actual flight', () => {
     expect(b.hp).toBe(b.maxHp - 50);
   });
 });
+
+describe('Water recovery with an equipped Sands of Time', () => {
+  it('prefers Gate, validates the fallback before spending it, then teleports immediately', () => {
+    const { engine, a, tick } = duel(['sands-of-time', 'arcane-gate'], false);
+    expect(engine.waterRecoverySpell(a)).toBe('arcane-gate');
+    a.cooldowns['arcane-gate'] = 3;
+    a.y = engine.waterY + 1;
+    tick(1);
+    expect(engine.selectedSpellId).toBe('sands-of-time');
+    expect(engine.canWizardCastSpell(a, 'arcane-gate').ok).toBe(false);
+    expect(engine.castSpell(a.id, 'sands-of-time', 0, 0, 500, 230)).toBe(false);
+    expect(a.chargesUsed['sands-of-time'] ?? 0).toBe(0);
+    expect(engine.validateTargetedCast(a, 'sands-of-time', 500, 180).landing?.x).toBe(500);
+    expect(engine.castSpell(a.id, 'sands-of-time', 0, 0, 500, 180)).toBe(true);
+    expect(a).toMatchObject({ inWater: false, x: 500, y: 180, alive: true });
+    expect(a.sandsOfTimeTarget).toBeFalsy();
+    expect(a.chargesUsed['sands-of-time']).toBe(1);
+    expect(a.cooldowns).toMatchObject({ 'sands-of-time': 5, 'arcane-gate': 3 });
+    expect(engine.phase).toBe('turn-transition');
+  });
+
+  it('supports a bot without Gate and ignores exhausted Sands', () => {
+    const { engine, a, tick } = duel(['sands-of-time'], false);
+    a.controller = 'ai';
+    a.y = engine.waterY + 1;
+    tick(1);
+    a.chargesUsed['sands-of-time'] = 4;
+    expect(engine.waterRecoverySpell(a)).toBe('arcane-gate');
+    a.chargesUsed['sands-of-time'] = 0;
+    executeBotTurn(engine, a);
+    expect(a.inWater).toBe(false);
+    expect(a.chargesUsed['sands-of-time']).toBe(1);
+    expect(a.spellIds).toEqual(['sands-of-time']);
+  });
+
+  it('still marks a delayed destination on land', () => {
+    const { engine, a } = duel(['sands-of-time'], false);
+    expect(engine.castSpell(a.id, 'sands-of-time', 0, 0, 500, 180)).toBe(true);
+    expect(a.x).toBe(250);
+    expect(a.sandsOfTimeTarget).toEqual({ x: 500, y: 180 });
+  });
+});
+
+describe('Book of Seas in live simulation', () => {
+  it('models the same forward spray in the preview and a direct hit', () => {
+    const { engine, a, b, tick } = duel(['water-ball'], false);
+    const cfg = engine.combatById.get('water-ball')!;
+    const path = traceShot(engine, a, cfg, 0, 95, b);
+    expect(path.spray).toHaveLength(18);
+    expect(engine.castSpell(a.id, 'water-ball', 0, 95, b.x, b.y)).toBe(true);
+    tick(path.frames);
+    expect(b.hp).toBe(b.maxHp - 6);
+    expect(engine.projectiles.map(({ vx, vy }) => ({ vx, vy }))).toEqual(path.spray);
+    expect(engine.projectiles.every(p => p.vx > 0 && p.damage === 3 && p.isWaterDroplet)).toBe(true);
+    tick(240);
+    expect(engine.projectiles).toHaveLength(0);
+    expect(engine.canWizardCastSpell(a, 'water-ball').ok).toBe(true);
+  });
+
+  it('distinguishes a vertical plunge from an angled skip', () => {
+    for (const angle of [Math.PI / 2, 0.9]) {
+      const { engine, a, b, tick } = duel(['water-ball']);
+      engine.terrain.solidMask.fill(0);
+      a.flying = b.flying = true;
+      const path = traceShot(engine, a, engine.combatById.get('water-ball')!, angle, 80, b);
+      expect(path.end).toBe('split');
+      expect(engine.castSpell(a.id, 'water-ball', angle, 80, b.x, b.y)).toBe(true);
+      tick(path.frames);
+      expect(engine.projectiles).toHaveLength(angle === 0.9 ? 36 : 18);
+      expect(engine.projectiles.every(p => p.vy <= 0)).toBe(true);
+    }
+  });
+
+  it.each(['summon-kraken', 'summon-water-lord'])('uses a real Water Ball for %s', id => {
+    const { engine, a, b, tick } = duel();
+    const m = createMinionEntity('sea', a, id, spellById.get(id), 310, 204, '#09f');
+    engine.minions.push(m);
+    const ability = m.abilities.find(ab => ab.id === 'water-ball')!;
+    const path = traceMinionShot(engine, m, ability, 0, 95);
+    expect(engine.castMinionAbility(a.id, m.id, ability.id, 0, 95, b.x, b.y)).toBe(true);
+    tick(path.frames);
+    expect(engine.projectiles).toHaveLength(18);
+    expect(b.hp).toBe(b.maxHp - 6);
+    tick(240);
+    expect(engine.phase).toBe('aiming');
+    expect(engine.getActiveWizard()).toBe(a);
+  });
+
+  it('lands the entire Brine Bolt volley point blank without hitting or burying the caster', () => {
+    const { engine, a, b, tick } = duel(['brine-bolt'], false);
+    b.x = a.x + 40;
+    const before = engine.terrain.solidMask.slice();
+    expect(engine.castSpell(a.id, 'brine-bolt', 0, 100, b.x, b.y)).toBe(true);
+    tick(70);
+    expect(a.hp).toBe(a.maxHp);
+    expect(b.hp).toBe(b.maxHp - 60);
+    expect(engine.terrain.solidMask.every((v, i) => v === before[i])).toBe(true);
+  });
+
+  it('deposits salt when bolts miss and hit terrain', () => {
+    const { engine, a, b, tick } = duel(['brine-bolt']);
+    engine.terrain.addTerrainRect(343, 200, 6, 80, '#777777');
+    expect(engine.castSpell(a.id, 'brine-bolt', 0, 100, b.x, b.y)).toBe(true);
+    tick(80);
+    expect(engine.terrain.isSolid(334, 202)).toBe(true);
+    expect(b.hp).toBe(b.maxHp);
+  });
+
+  it('keeps a near miss harmless and a direct Deluge droplet worth exactly three', () => {
+    const { engine, a, b, tick } = duel(['deluge']);
+    expect(engine.castSpell(a.id, 'deluge', 0, 0, b.x, b.y)).toBe(true);
+    expect(engine.projectiles).toHaveLength(30);
+    engine.projectiles.splice(2);
+    engine.projectiles.forEach((p, i) => Object.assign(p, { x: b.x + i * 27, y: 170, vx: 0 }));
+    tick(12);
+    expect(b.hp).toBe(b.maxHp - 3);
+    expect(engine.terrain.isSolid(b.x + 27, 222)).toBe(true);
+  });
+
+  it('enforces first availability, repeat intervals and limited uses', () => {
+    const { engine, a } = duel(['deluge', 'maelstrom', 'english-summer', 'hydration'], false);
+    for (const id of ['deluge', 'maelstrom', 'hydration', 'english-summer']) {
+      expect(engine.canWizardCastSpell(a, id).ok).toBe(false);
+    }
+    engine.turnNumber = 4;
+    for (const id of ['deluge', 'maelstrom', 'hydration']) expect(engine.canWizardCastSpell(a, id).ok).toBe(true);
+    expect(engine.canWizardCastSpell(a, 'english-summer').ok).toBe(false);
+    engine.turnNumber = 6;
+    expect(engine.canWizardCastSpell(a, 'english-summer').ok).toBe(true);
+    expect(engine.combatById.get('deluge')?.cooldownTurns).toBe(4);
+    a.chargesUsed['english-summer'] = 1;
+    expect(engine.canWizardCastSpell(a, 'english-summer').ok).toBe(false);
+  });
+});
+
+describe('Seas turn effects', () => {
+  it.each([
+    ['english-summer', [10, 16, 22, 30, 38], 580],
+    ['maelstrom', [10, 10, 10], 360],
+  ] as const)('fires %s only on the intended owner turns and stops', (id, expected, total) => {
+    const { engine, a, b, tick } = duel([id]);
+    expect(engine.castSpell(a.id, id, 0, 0, 850, 135)).toBe(true);
+    const counts: number[] = [];
+    let damage = 0;
+    for (let turn = 0; turn < expected.length; turn++) {
+      const shots = engine.projectiles.filter(p => p.spellId === id);
+      counts.push(shots.length);
+      damage += shots.reduce((sum, shot) => sum + shot.damage, 0);
+      expect(engine.getActiveWizard()).toBe(a);
+      for (let i = 0; engine.phase === 'resolving' && i < 600; i++) tick(1);
+      if (turn > 0) {
+        expect(engine.phase).toBe('aiming');
+        expect(engine.getActiveWizard()).toBe(a);
+        engine.endTurn();
+      }
+      tick(24);
+      expect(engine.getActiveWizard()).toBe(b);
+      expect(engine.projectiles).toHaveLength(0);
+      engine.endTurn();
+      tick(24);
+    }
+    expect(counts).toEqual(expected);
+    expect(damage).toBe(total);
+    expect(engine.projectiles).toHaveLength(0);
+    expect(engine.hazards).toHaveLength(0);
+  });
+
+  it.each([true, false])('hits only the first contact and honors Seahorse team protection (%s)', protectedTeam => {
+    const { engine, a, b, tick } = duel(['summon-water-trolls']);
+    Object.assign(a, { familiarBookId: 'seas', familiarLevel: protectedTeam ? 1 : 0 });
+    const troll = createMinionEntity('t', a, 'summon-water-trolls', spellById.get('summon-water-trolls'), a.x + 18, a.y, '#09f');
+    engine.minions.push(troll);
+    tick(1);
+    expect(a.hp).toBe(a.maxHp - (protectedTeam ? 0 : 5));
+    troll.x = b.x - 16;
+    tick(4);
+    expect(b.hp).toBe(b.maxHp - (protectedTeam ? 5 : 0));
+    expect(troll.waterTrollHitIds).toHaveLength(1);
+  });
+
+  it('fully heals an injured troll on transformation and caps growth at two upgrades', () => {
+    const { engine, a, tick } = duel(['hydration']);
+    const troll = createMinionEntity('t', a, 'summon-water-trolls', spellById.get('summon-water-trolls'), 340, 210, '#09f');
+    troll.hp = 10;
+    engine.minions.push(troll);
+    for (let i = 0; i < 3; i++) {
+      const priorMax = troll.maxHp;
+      expect(engine.castSpell(a.id, 'hydration', 0, 90, troll.x, troll.y)).toBe(true);
+      tick(40);
+      expect(troll.hp).toBe(troll.maxHp);
+      expect(troll.hydrationStacks).toBe(Math.min(2, i + 1));
+      if (i === 2) expect(troll.maxHp).toBe(priorMax);
+      engine.endTurn();
+      tick(25);
+    }
+  });
+});

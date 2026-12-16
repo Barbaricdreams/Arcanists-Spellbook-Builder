@@ -168,6 +168,18 @@ const matchLimits: Partial<Record<string, [uses: number, interval: number]>> = {
   'quake': [-1, 5],
   'protection-shield': [-1, 5],
   'sky-ray': [-1, 5],
+  'sands-of-time': [4, 5],
+  'water-ball': [-1, 1],
+  'deluge': [-1, 5],
+  'maelstrom': [-1, 5],
+  'english-summer': [1, 1],
+  'summon-water-trolls': [-1, 5],
+  'hydration': [4, 1],
+  'brine-bolt': [-1, 1],
+  'brine-bomb': [4, 1],
+  'summon-brine-goblin': [-1, 1],
+  'rain-of-clams': [1, 1],
+  'oceans-fury': [1, 1],
 };
 
 export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
@@ -662,14 +674,16 @@ export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
     damage = 25;
   }
   if (id === 'water-ball') {
-    damage = 15;
+    damage = 6;
+    noTerrainDamage = true;
     blastRadius = 26;
     isWaterBall = true;
   }
   if (id === 'brine-bolt') {
     archetype = 'projectile-bolt';
     projectileCount = 10;
-    damage = 5;
+    damage = 6;
+    noTerrainDamage = true;
     blastRadius = 18;
     addsTerrainRadius = 10;
     addsTerrainColor = '#e2e8f0';
@@ -686,16 +700,17 @@ export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
     archetype = 'projectile-ball';
     damage = 0;
     blastRadius = 46;
+    initialCooldown = 3;
     isHydrationOrb = true;
   }
   if (id === 'english-summer') {
     archetype = 'targeted-hazard';
-    initialCooldown = 2;
+    initialCooldown = 5;
     special = 'english-summer';
   }
   if (id === 'maelstrom') {
     archetype = 'targeted-hazard';
-    initialCooldown = 2;
+    initialCooldown = 3;
     special = 'maelstrom';
   }
   if (id === 'rain-of-clams') {
@@ -824,8 +839,8 @@ export function resolveSpellCombat(spell: Spell): SpellCombatConfig {
     special = 'pyramid';
   }
   if (id === 'sands-of-time') {
-    archetype = 'targeted-hazard';
-    initialCooldown = 4;
+    archetype = 'targeted-teleport';
+    initialCooldown = 0;
     special = 'sands-of-time';
   }
   if (id === 'burning-sands') {

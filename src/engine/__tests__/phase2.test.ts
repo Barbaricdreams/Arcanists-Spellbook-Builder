@@ -136,7 +136,7 @@ describe('Phase 2: Deterministic Physics, Aiming & Turn Loop', () => {
     expect(slopeNormal.ny).toBeLessThan(-0.5);
   });
 
-  it('bounces Water Ball into 12 water droplets at the waterline', () => {
+  it('bounces Water Ball into 36 water droplets at the waterline', () => {
     const eng = new MatchEngine(makeSettings(), makeSlots(), spellById, bookById);
     const w = eng.getActiveWizard()!;
     // Position wizard safely above open water with clear flight path to waterline
@@ -155,10 +155,10 @@ describe('Phase 2: Deterministic Physics, Aiming & Turn Loop', () => {
       eng.stepAccumulated(FIXED_DT);
       const drops = eng.projectiles.filter((p) => p.isWaterDroplet).length;
       if (drops > maxDroplets) maxDroplets = drops;
-      if (maxDroplets === 12) break;
+      if (maxDroplets === 36) break;
     }
 
-    expect(maxDroplets).toBe(12);
+    expect(maxDroplets).toBe(36);
   });
 
   it('implements 2-stage target marking and 3-stage turn curves for Arrows', () => {

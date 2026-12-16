@@ -249,17 +249,17 @@ export function computeBotDecision(engine: MatchEngine, bot: WizardEntity): BotD
     (id) => engine.canWizardCastSpell(bot, id).ok
   );
 
-  // Turn 0: FTT / NTPS spawn selection.
   if (bot.inWater) {
+    const spellId = engine.waterRecoverySpell(bot);
     const spot = pickSafePlateau(engine, bot);
-    if (spot && engine.validateTargetedCast(bot, 'arcane-gate', spot.x, spot.y - 18).ok) {
-      return { action: 'cast', spellId: 'arcane-gate', targetX: spot.x, targetY: spot.y - 18 };
+    if (spot && engine.validateTargetedCast(bot, spellId, spot.x, spot.y - 18).ok) {
+      return { action: 'cast', spellId, targetX: spot.x, targetY: spot.y - 18 };
     }
     // After heavy terrain destruction the only remaining foothold may be narrow.
     for (let x = 24; x <= engine.terrain.width - 24; x++) {
       const y = engine.terrain.findGroundY(x, 24);
-      if (y !== null && engine.validateTargetedCast(bot, 'arcane-gate', x, y - 18).ok) {
-        return { action: 'cast', spellId: 'arcane-gate', targetX: x, targetY: y - 18 };
+      if (y !== null && engine.validateTargetedCast(bot, spellId, x, y - 18).ok) {
+        return { action: 'cast', spellId, targetX: x, targetY: y - 18 };
       }
     }
     return { action: 'pass' };

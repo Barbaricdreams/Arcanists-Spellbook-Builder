@@ -62,9 +62,10 @@ export function spawnEnglishSummerRain(
   cy: number,
   stage: number
 ): void {
-  const count = Math.min(28, 8 + stage * 4);
+  // Modeled distribution of the 580 possible damage across five increasing waves.
+  const count = [10, 16, 22, 30, 38][stage - 1] ?? 0;
   for (let i = 0; i < count; i++) {
-    const frac = count === 1 ? 0 : i / (count - 1) - 0.5;
+    const frac = i / (count - 1) - 0.5;
     const sx = Math.max(18, Math.min(ctx.terrain.width - 18, cx + frac * 130 + (ctx.nextRandom() - 0.5) * 16));
     ctx.projectiles.push({
       id: ctx.nextId(`esum-${stage}-${i}`),
@@ -78,9 +79,10 @@ export function spawnEnglishSummerRain(
       radius: 4,
       gravityScale: 0.45,
       windScale: 0.25,
-      damage: 3,
+      damage: 5,
       healing: 0,
-      blastRadius: 16,
+      blastRadius: 0,
+      isWaterDroplet: true,
       knockback: 1.5,
       element: 'water',
       isFreshWater: true,
@@ -127,7 +129,7 @@ export function spawnMaelstromEruption(
       radius: 5.5,
       gravityScale: 0.68,
       windScale: 0.15,
-      damage: 14,
+      damage: 12,
       healing: 0,
       blastRadius: 30,
       knockback: 10,
@@ -530,7 +532,8 @@ export function castElementalBookSpell(
             windScale: 0.22,
             damage: 3,
             healing: 0,
-            blastRadius: 18,
+            blastRadius: 0,
+            isWaterDroplet: true,
             knockback: 1.5,
             element: 'water',
             isFreshWater: true,

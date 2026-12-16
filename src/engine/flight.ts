@@ -89,7 +89,23 @@ export function advanceFlight(p: Flight, wind: number): void {
   p.vy += GRAVITY * p.gravityScale;
 }
 
+// Use the same fan for the live droplets and the optional practice overlay.
+// The 0.1 threshold treats nearly vertical entries as a plunge, not a skim.
+export function waterSpray(vx: number, vy: number, surface: boolean) {
+  const count = surface && Math.abs(vx) > Math.abs(vy) * 0.1 ? 36 : 18;
+  const heading = Math.atan2(surface ? -Math.abs(vy) : vy, vx);
+  return Array.from({ length: count }, (_, i) => {
+    const a = heading + (i / (count - 1) - 0.5) * Math.PI * 0.72;
+    const speed = 4.5 + (i * 7 % 11) * 0.42;
+    return {
+      vx: roundFix(Math.cos(a) * speed),
+      vy: roundFix((surface ? -Math.abs(Math.sin(a)) : Math.sin(a)) * speed),
+    };
+  });
+}
+
 export type FlightPath = {
+  spray?: { vx: number; vy: number }[];
   points: { x: number; y: number }[];
   x: number;
   y: number;
@@ -214,7 +230,7 @@ export function traceMinionShot(
 ) {
   const count = ability.kind === 'bolt' ? ability.projectileCount ?? 5 : undefined;
   return traceFlight(world, {
-    ...minionLaunch(m, angle, power, count), ageFrames: 0, spellId: m.spellId,
+    ...minionLaunch(m, angle, power, count), ageFrames: 0, spellId: ability.id === 'water-ball' ? ability.id : m.spellId,
     element: ability.element, damage: ability.damage, knockback: ability.knockback,
     blastRadius: ability.blastRadius, pierceShield: false,
   }, collect);
@@ -232,6 +248,8 @@ function traceFlight(
   const timed = fuse > 0 && !cfg?.bounceExplodes;
   const stop = (end: FlightPath['end']): FlightPath => ({
     x: p.x, y: p.y, points, end, rebounds, fuseOptions, frames: p.ageFrames,
+    spray: collectPoints && p.spellId === 'water-ball' && (end === 'impact' || end === 'split')
+      ? waterSpray(p.vx, p.vy, end === 'split') : undefined,
   });
   const markBounce = () => {
     const last = rebounds[rebounds.length - 1];
@@ -250,7 +268,7 @@ function traceFlight(
     for (let i = 0; i < steps; i++) {
       p.x = roundFix(p.x + p.vx / steps);
       p.y = roundFix(p.y + p.vy / steps);
-      if (cfg?.isWaterBall && p.y >= waterY - 2) return stop('split');
+      if (p.spellId === 'water-ball' && p.y >= waterY - 2) return stop('split');
       if (p.x < 0 || p.x >= terrain.width || p.y >= waterY || escapedSky(p)) return stop('miss');
       // Test each available fuse on one flight, at the same substep as live detonation.
       if (timed && i === 0 && p.ageFrames % 60 === 0) {
