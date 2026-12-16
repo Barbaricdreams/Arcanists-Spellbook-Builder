@@ -28,7 +28,7 @@ export const PrereqWarningModal: React.FC<PrereqWarningModalProps> = ({
         <div className="modal-header">
           <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <AlertTriangle size={18} color="#f59e0b" />
-            Level 2 Prerequisite Warning
+            Spell Prerequisite Warning
           </h3>
           <button type="button" className="game-btn game-btn-sm" onClick={onCancel} aria-label="Cancel">
             <X size={15} />
@@ -36,15 +36,15 @@ export const PrereqWarningModal: React.FC<PrereqWarningModalProps> = ({
         </div>
 
         <p style={{ margin: 0, fontSize: '0.86rem', lineHeight: 1.5, color: 'var(--text-secondary)' }}>
-          <strong style={{ color: 'var(--text-primary)' }}>{spellToRemove.name}</strong> (Level 1)
-          is required by the following equipped Level 2 spell
+          <strong style={{ color: 'var(--text-primary)' }}>{spellToRemove.name}</strong> (Level{' '}
+          {spellToRemove.tier}) is required by the following equipped spell
           {dependents.length > 1 ? 's' : ''}:
         </p>
 
         <div className="tag-row" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {dependents.map((dep) => (
             <span key={dep.id} className="game-badge warn">
-              {dep.name} (Level 2)
+              {dep.name} (Level {dep.tier})
             </span>
           ))}
         </div>
@@ -59,7 +59,9 @@ export const PrereqWarningModal: React.FC<PrereqWarningModalProps> = ({
             Keep Spells
           </button>
           <button type="button" className="game-btn game-btn-sm game-btn-danger" onClick={onConfirmCascadeRemove}>
-            Remove Both ({1 + dependents.length})
+            {dependents.length > 1
+              ? `Remove All (${1 + dependents.length})`
+              : `Remove Both (${1 + dependents.length})`}
           </button>
         </div>
       </div>

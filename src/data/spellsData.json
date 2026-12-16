@@ -1,7 +1,7 @@
 {
   "version": "2.0.0",
   "maxLoadoutSlots": 16,
-  "level3MinLowerTierSpells": 4,
+  "level3MinLowerTierSpells": 5,
   "books": [
     {
       "id": "arcane",

@@ -77,7 +77,12 @@ export function App() {
   const [activeBookId, setActiveBookId] = useState<string>(spellsDb.books[0]?.id ?? 'arcane');
   const [loadoutIds, setLoadoutIds] = useState<string[]>(() => {
     const urlBuild = loadBuildFromUrl();
-    return normalizeLoadout(urlBuild ?? loadDraftLoadout(), spellById, spellsDb.maxLoadoutSlots);
+    return normalizeLoadout(
+      urlBuild ?? loadDraftLoadout(),
+      spellById,
+      spellsDb.maxLoadoutSlots,
+      spellsDb.level3MinLowerTierSpells
+    );
   });
 
   const activeBook = bookById.get(activeBookId) ?? spellsDb.books[0];
@@ -179,7 +184,12 @@ export function App() {
         setIncomingPackets((prev) => [...prev, packet]);
       },
       onPeerJoinRequest: (peerId, name, peerSpellIds) => {
-        const cleanSpells = normalizeLoadout(peerSpellIds, spellById, spellsDb.maxLoadoutSlots);
+        const cleanSpells = normalizeLoadout(
+          peerSpellIds,
+          spellById,
+          spellsDb.maxLoadoutSlots,
+          spellsDb.level3MinLowerTierSpells
+        );
         setLobbySlots((prev) => {
           const openIdx = prev.findIndex((s, i) => i > 0 && (s.controller === 'remote' || s.controller === 'ai') && !s.peerId);
           let next: LobbyPlayerSlot[];
@@ -232,7 +242,12 @@ export function App() {
                   ready: data.ready,
                   name: data.name ?? s.name,
                   spellIds: data.spellIds
-                    ? normalizeLoadout(data.spellIds, spellById, spellsDb.maxLoadoutSlots)
+                    ? normalizeLoadout(
+                        data.spellIds,
+                        spellById,
+                        spellsDb.maxLoadoutSlots,
+                        spellsDb.level3MinLowerTierSpells
+                      )
                     : s.spellIds,
                 }
               : s
@@ -271,7 +286,12 @@ export function App() {
     const onHashChange = () => {
       const urlBuild = loadBuildFromUrl();
       if (urlBuild) {
-        const valid = normalizeLoadout(urlBuild, spellById, spellsDb.maxLoadoutSlots);
+        const valid = normalizeLoadout(
+          urlBuild,
+          spellById,
+          spellsDb.maxLoadoutSlots,
+          spellsDb.level3MinLowerTierSpells
+        );
         setLoadoutIds(valid);
         setToast({ message: 'Loaded shared build from URL!' });
       }
@@ -328,7 +348,12 @@ export function App() {
     }
     const spell = spellById.get(spellId);
     if (!spell) return;
-    const dependents = getDependentEquippedSpells(spellId, loadoutIds, spellById);
+    const dependents = getDependentEquippedSpells(
+      spellId,
+      loadoutIds,
+      spellById,
+      spellsDb.level3MinLowerTierSpells
+    );
     if (dependents.length > 0) {
       setPendingRemoval({ spell, dependents });
       return;
@@ -349,7 +374,13 @@ export function App() {
       return;
     }
 
-    const check = canAddSpell(spell, loadoutIds, spellById, spellsDb.maxLoadoutSlots);
+    const check = canAddSpell(
+      spell,
+      loadoutIds,
+      spellById,
+      spellsDb.maxLoadoutSlots,
+      spellsDb.level3MinLowerTierSpells
+    );
     if (!check.allowed) {
       showToast(check.reason ?? 'Cannot add spell.', true);
       return;
@@ -368,8 +399,15 @@ export function App() {
 
     for (const spell of ordered) {
       if (next.length >= spellsDb.maxLoadoutSlots) break;
-      if (next.includes(spell.id)) continue;
-      if (!spell.prerequisiteId || next.includes(spell.prerequisiteId)) {
+      if (
+        canAddSpell(
+          spell,
+          next,
+          spellById,
+          spellsDb.maxLoadoutSlots,
+          spellsDb.level3MinLowerTierSpells
+        ).allowed
+      ) {
         next.push(spell.id);
         added += 1;
       }
@@ -415,7 +453,9 @@ export function App() {
   };
 
   const handleClearAll = () => {
-    setLoadoutIds(normalizeLoadout([], spellById, spellsDb.maxLoadoutSlots));
+    setLoadoutIds(
+      normalizeLoadout([], spellById, spellsDb.maxLoadoutSlots, spellsDb.level3MinLowerTierSpells)
+    );
     if (window.location.hash.includes('build=')) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
@@ -444,7 +484,12 @@ export function App() {
   };
 
   const handleLoadBuild = (build: SavedBuild) => {
-    const validIds = normalizeLoadout(build.spellIds, spellById, spellsDb.maxLoadoutSlots);
+    const validIds = normalizeLoadout(
+      build.spellIds,
+      spellById,
+      spellsDb.maxLoadoutSlots,
+      spellsDb.level3MinLowerTierSpells
+    );
     setLoadoutIds(validIds);
     setSaveLoadOpen(false);
     showToast(`Loaded "${build.name}" (${validIds.length} spells).`);

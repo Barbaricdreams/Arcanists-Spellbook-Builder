@@ -222,7 +222,7 @@ export const PlayerSpellbookPanel: React.FC<PlayerSpellbookPanelProps> = ({
                   {undercharged && (
                     <span
                       className="square-corner-badge warn"
-                      title="Needs 4+ lower-tier spells from this book"
+                      title={`Needs ${minLowerTierForLv3}+ lower-tier spells from this book`}
                     >
                       <AlertTriangle size={10} />
                     </span>
@@ -342,10 +342,14 @@ export const PlayerSpellbookPanel: React.FC<PlayerSpellbookPanelProps> = ({
             )}
 
             {activeDetailSpell.tier === 3 && (
-              <div className={`spell-rule-banner ${detailUndercharged ? 'is-warn' : ''}`}>
+              <div
+                className={`spell-rule-banner ${
+                  detailUndercharged || detailLowerCount < minLowerTierForLv3 ? 'is-warn' : ''
+                }`}
+              >
                 {detailLowerCount >= minLowerTierForLv3
-                  ? `Chargeable (${detailLowerCount} lower-tier ${detailBook.shortName} spells equipped).`
-                  : `Requires 5 ${detailBook.shortName} casts in-match. Currently ${detailLowerCount}/${minLowerTierForLv3} lower-tier spells equipped.`}
+                  ? `Unlocked: ${detailLowerCount}/${minLowerTierForLv3} lower-tier ${detailBook.shortName} spells equipped (requires 5 ${detailBook.shortName} casts in-match to charge).`
+                  : `Locked: Equip at least ${minLowerTierForLv3} Level 1/2 ${detailBook.shortName} spells to unlock ${activeDetailSpell.name} (${detailLowerCount}/${minLowerTierForLv3}).`}
               </div>
             )}
 

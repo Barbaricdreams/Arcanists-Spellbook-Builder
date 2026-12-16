@@ -3,7 +3,9 @@ import { AlertTriangle, Check, Lock, Plus, Trash } from 'lucide-react';
 import type { Spell, Spellbook } from '../types/spells';
 import {
   getEquippableCountForBook,
+  getLowerTierCountForBook,
   isLevel3Undercharged,
+  isLevel3Unlocked,
   isPrerequisiteMet,
   isRequiredSpell,
 } from '../utils/rules';
@@ -67,6 +69,7 @@ export const BookSpellWheel: React.FC<BookSpellWheelProps> = ({
 
   const wheelSpells = showFamiliarSpells ? familiarSpells : equippableSpells;
   const equippedInBook = getEquippableCountForBook(book.id, loadoutIds, spellById);
+  const lowerTierInBook = getLowerTierCountForBook(book.id, loadoutIds, spellById);
   const activeDetailSpell = hoveredSpell ?? (infoMode === 'spell' ? pinnedSpell : null);
 
   return (
@@ -113,7 +116,13 @@ export const BookSpellWheel: React.FC<BookSpellWheelProps> = ({
           const isEquipped = loadoutIds.includes(spell.id);
           const isFamiliarOnly = spell.tier === 'familiar';
           const prereqMet = isPrerequisiteMet(spell, loadoutIds);
-          const isLocked = !isFamiliarOnly && spell.tier === 2 && !prereqMet;
+          const isLevel2Locked = !isFamiliarOnly && spell.tier === 2 && !prereqMet;
+          const isLevel3Locked =
+            !isFamiliarOnly &&
+            spell.tier === 3 &&
+            !isEquipped &&
+            !isLevel3Unlocked(spell, loadoutIds, spellById, minLowerTierForLv3);
+          const isLocked = isLevel2Locked || isLevel3Locked;
           const undercharged =
             isEquipped &&
             isLevel3Undercharged(spell, loadoutIds, spellById, minLowerTierForLv3);
@@ -184,7 +193,7 @@ export const BookSpellWheel: React.FC<BookSpellWheelProps> = ({
                 {undercharged && (
                   <span
                     className="ring-slot-badge is-warn"
-                    title="Needs 4+ lower-tier spells from this book"
+                    title={`Needs ${minLowerTierForLv3}+ lower-tier spells from this book`}
                   >
                     <AlertTriangle size={10} />
                   </span>
@@ -192,7 +201,11 @@ export const BookSpellWheel: React.FC<BookSpellWheelProps> = ({
                 {isLocked && (
                   <span
                     className="ring-slot-badge is-lock"
-                    title={`Requires ${prereqName ?? 'Level 1 pair'}`}
+                    title={
+                      isLevel3Locked
+                        ? `Requires ${minLowerTierForLv3} Lv 1/2 ${book.shortName} spells (${lowerTierInBook}/${minLowerTierForLv3})`
+                        : `Requires ${prereqName ?? 'Level 1 pair'}`
+                    }
                   >
                     <Lock size={9} />
                   </span>
@@ -220,15 +233,17 @@ export const BookSpellWheel: React.FC<BookSpellWheelProps> = ({
                     marginTop: 3,
                   }}
                 >
-                  {isLocked && prereqName
-                    ? `🔒 Requires ${prereqName} (Lv 1)`
-                    : isRequired
-                      ? 'Required in Slot 1 (cannot be removed)'
-                      : isFamiliarOnly
-                        ? 'Earned in-match via Familiar'
-                        : isEquipped
-                          ? 'Click to remove from Spellbook'
-                          : 'Click to add to Spellbook'}
+                  {isLevel3Locked
+                    ? `🔒 Requires ${minLowerTierForLv3} Lv 1/2 ${book.shortName} spells (${lowerTierInBook}/${minLowerTierForLv3})`
+                    : isLevel2Locked && prereqName
+                      ? `🔒 Requires ${prereqName} (Lv 1)`
+                      : isRequired
+                        ? 'Required in Slot 1 (cannot be removed)'
+                        : isFamiliarOnly
+                          ? 'Earned in-match via Familiar'
+                          : isEquipped
+                            ? 'Click to remove from Spellbook'
+                            : 'Click to add to Spellbook'}
                 </div>
               </div>
             </div>
