@@ -1,7 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Sparkles } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Play, Sparkles, Swords } from 'lucide-react';
 import rawSpellsData from './data/spellsData.json';
 import type { SavedBuild, Spell, Spellbook, SpellsDatabase } from './types/spells';
+import type {
+  AppScreen,
+  ChatMessage,
+  LobbyPlayerSlot,
+  MatchScheme,
+  MatchSettings,
+  TurnActionPacket,
+} from './types/match';
 import {
   REQUIRED_SPELL_ID,
   canAddSpell,
@@ -21,12 +29,30 @@ import {
   saveBuildToStorage,
   saveDraftLoadout,
 } from './utils/storage';
+import {
+  DEFAULT_MATCH_SETTINGS,
+  QUICK_TEMPLATES,
+  buildDefaultSlot,
+  createRoomInviteUrl,
+  deleteMatchScheme,
+  generateRoomCode,
+  loadMatchSchemes,
+  loadPlayerName,
+  loadRoomCodeFromUrl,
+  saveMatchScheme,
+  savePlayerName,
+  type QuickMatchTemplate,
+} from './utils/matchStorage';
+import { P2PRoomManager } from './network/p2pRoom';
 import { BookSelectorBar } from './components/BookSelectorBar';
 import { BookSpellWheel } from './components/BookSpellWheel';
 import { PlayerSpellbookPanel } from './components/PlayerSpellbookPanel';
 import { BuildAnalyzer } from './components/BuildAnalyzer';
 import { SaveLoadModal } from './components/SaveLoadModal';
 import { PrereqWarningModal } from './components/PrereqWarningModal';
+import { LobbyScreen } from './components/LobbyScreen';
+import { MatchSetupScreen } from './components/MatchSetupScreen';
+import { MatchArena } from './components/MatchArena';
 import { GameSceneryBackdrop, TitleCloudsSvg } from './components/Icons';
 
 const spellsDb = rawSpellsData as SpellsDatabase;
@@ -36,8 +62,17 @@ interface ToastState {
   isWarn?: boolean;
 }
 
+function nowTimeStr(): string {
+  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
 export function App() {
   const { spellById, bookById } = useMemo(() => createLookupMaps(spellsDb), []);
+
+  const [screen, setScreen] = useState<AppScreen>(() =>
+    loadRoomCodeFromUrl() ? 'match-setup' : 'spell-selection'
+  );
+  const [playerName, setPlayerName] = useState<string>(() => loadPlayerName());
 
   const [activeBookId, setActiveBookId] = useState<string>(spellsDb.books[0]?.id ?? 'arcane');
   const [loadoutIds, setLoadoutIds] = useState<string[]>(() => {
@@ -59,12 +94,178 @@ export function App() {
   } | null>(null);
   const [toast, setToast] = useState<ToastState | null>(() => {
     const urlBuild = loadBuildFromUrl();
+    const room = loadRoomCodeFromUrl();
+    if (room) return { message: `Joining online room ${room}...` };
     return urlBuild ? { message: 'Loaded shared build from URL!' } : null;
   });
+
+  // Lobby, Match Setup & P2P State
+  const [matchSettings, setMatchSettings] = useState<MatchSettings>(() => ({
+    ...DEFAULT_MATCH_SETTINGS,
+  }));
+  const [lobbySlots, setLobbySlots] = useState<LobbyPlayerSlot[]>(() => [
+    buildDefaultSlot(0, 'human', CURATED_PRESETS[0].spellIds, CURATED_PRESETS[0].id, loadPlayerName()),
+    buildDefaultSlot(1, 'ai', CURATED_PRESETS[0].spellIds, CURATED_PRESETS[0].id, undefined, 'normal'),
+  ]);
+  const [matchSchemes, setMatchSchemes] = useState<MatchScheme[]>(() => loadMatchSchemes());
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() => [
+    {
+      id: 'sys-welcome',
+      sender: 'System',
+      text: 'Welcome to Arcane City! Customize your 16-spell Grimoire, configure Match Options, or Host an Online P2P Room.',
+      timestamp: nowTimeStr(),
+      system: true,
+    },
+  ]);
+
+  const [roomCode, setRoomCode] = useState<string | null>(() => loadRoomCodeFromUrl());
+  const [isOnlineHost, setIsOnlineHost] = useState(false);
+  const [isOnlineClient, setIsOnlineClient] = useState(false);
+  const [p2pStatus, setP2pStatus] = useState('Offline');
+  const [myPeerId, setMyPeerId] = useState<string | null>(null);
+  const [incomingPackets, setIncomingPackets] = useState<TurnActionPacket[]>([]);
+
+  const p2pRef = useRef<P2PRoomManager | null>(null);
+  const latestSettingsRef = useRef(matchSettings);
+  const latestSlotsRef = useRef(lobbySlots);
+  latestSettingsRef.current = matchSettings;
+  latestSlotsRef.current = lobbySlots;
+
+  // Keep Slot 0 synchronized with playerName and active 16-spell loadoutIds
+  useEffect(() => {
+    setLobbySlots((prev) => {
+      if (prev.length === 0) return prev;
+      const first = prev[0];
+      const nextName = playerName || 'Archmage';
+      const sameIds =
+        first.spellIds.length === loadoutIds.length &&
+        first.spellIds.every((id, i) => id === loadoutIds[i]);
+      if (first.name === nextName && sameIds) return prev;
+      return [{ ...first, name: nextName, spellIds: [...loadoutIds] }, ...prev.slice(1)];
+    });
+  }, [loadoutIds, playerName]);
 
   useEffect(() => {
     saveDraftLoadout(loadoutIds);
   }, [loadoutIds]);
+
+  const appendChat = useCallback((msg: ChatMessage) => {
+    setChatMessages((prev) => [...prev.slice(-49), msg]);
+  }, []);
+
+  // Initialize P2PRoomManager lazily on mount
+  useEffect(() => {
+    const mgr = new P2PRoomManager({
+      onStatusChange: (status, detail) => {
+        setP2pStatus(detail ?? status);
+        setMyPeerId(mgr.myPeerId);
+        if (status === 'error') {
+          setToast({ message: detail ?? 'P2P connection error', isWarn: true });
+        }
+      },
+      onRoomState: (settings, slots) => {
+        setMatchSettings(settings);
+        setLobbySlots(slots);
+      },
+      onChat: (msg) => {
+        appendChat(msg);
+      },
+      onStartMatch: (settings, slots) => {
+        setMatchSettings(settings);
+        setLobbySlots(slots);
+        setScreen('match');
+      },
+      onTurnAction: (packet) => {
+        setIncomingPackets((prev) => [...prev, packet]);
+      },
+      onPeerJoinRequest: (peerId, name, peerSpellIds) => {
+        const cleanSpells = normalizeLoadout(peerSpellIds, spellById, spellsDb.maxLoadoutSlots);
+        setLobbySlots((prev) => {
+          const openIdx = prev.findIndex((s, i) => i > 0 && (s.controller === 'remote' || s.controller === 'ai') && !s.peerId);
+          let next: LobbyPlayerSlot[];
+          if (openIdx >= 0) {
+            next = prev.map((s, idx) =>
+              idx === openIdx
+                ? {
+                    ...s,
+                    name: name || `Guest ${openIdx + 1}`,
+                    controller: 'human',
+                    peerId,
+                    spellIds: cleanSpells,
+                    ready: false,
+                  }
+                : s
+            );
+          } else {
+            const newIdx = prev.length;
+            next = [
+              ...prev,
+              {
+                ...buildDefaultSlot(newIdx, 'human', cleanSpells, '', name || `Guest ${newIdx + 1}`),
+                peerId,
+                ready: false,
+              },
+            ];
+          }
+          const updatedSettings = {
+            ...latestSettingsRef.current,
+            maxPlayers: Math.max(latestSettingsRef.current.maxPlayers, next.length),
+          };
+          setMatchSettings(updatedSettings);
+          mgr.broadcast({ type: 'ROOM_STATE', settings: updatedSettings, slots: next });
+          return next;
+        });
+        appendChat({
+          id: `join-${Date.now()}`,
+          sender: 'System',
+          text: `${name} joined the room.`,
+          timestamp: nowTimeStr(),
+          system: true,
+        });
+      },
+      onPeerPlayerUpdate: (peerId, data) => {
+        setLobbySlots((prev) => {
+          const next = prev.map((s) =>
+            s.peerId === peerId
+              ? {
+                  ...s,
+                  ready: data.ready,
+                  name: data.name ?? s.name,
+                  spellIds: data.spellIds
+                    ? normalizeLoadout(data.spellIds, spellById, spellsDb.maxLoadoutSlots)
+                    : s.spellIds,
+                }
+              : s
+          );
+          mgr.broadcast({ type: 'ROOM_STATE', settings: latestSettingsRef.current, slots: next });
+          return next;
+        });
+      },
+      onPeerDisconnected: (peerId) => {
+        setLobbySlots((prev) => {
+          const next = prev.map((s) =>
+            s.peerId === peerId
+              ? { ...s, controller: 'ai' as const, peerId: undefined, ready: true, name: `${s.name} (AI)` }
+              : s
+          );
+          mgr.broadcast({ type: 'ROOM_STATE', settings: latestSettingsRef.current, slots: next });
+          return next;
+        });
+      },
+    });
+    p2pRef.current = mgr;
+
+    const initialRoom = loadRoomCodeFromUrl();
+    if (initialRoom) {
+      setIsOnlineClient(true);
+      setIsOnlineHost(false);
+      mgr.joinRoom(initialRoom, loadPlayerName(), loadoutIds);
+    }
+
+    return () => {
+      mgr.destroy();
+    };
+  }, [appendChat, spellById]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -74,10 +275,18 @@ export function App() {
         setLoadoutIds(valid);
         setToast({ message: 'Loaded shared build from URL!' });
       }
+      const urlRoom = loadRoomCodeFromUrl();
+      if (urlRoom && p2pRef.current) {
+        setRoomCode(urlRoom);
+        setIsOnlineClient(true);
+        setIsOnlineHost(false);
+        setScreen('match-setup');
+        p2pRef.current.joinRoom(urlRoom, playerName, loadoutIds);
+      }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [spellById]);
+  }, [spellById, playerName, loadoutIds]);
 
   useEffect(() => {
     if (!toast) return;
@@ -88,7 +297,7 @@ export function App() {
   const analysis = useMemo(() => analyzeBuild(loadoutIds, spellsDb), [loadoutIds]);
 
   const unlockedFamiliarBook = useMemo(
-    () => analysis.bookBreakdown.find((b) => b.familiarUnlocked) ?? null,
+    () => analysis.bookBreakdown.find((b) => b.familiarUnlocked)?.book ?? null,
     [analysis]
   );
 
@@ -262,175 +471,405 @@ export function App() {
     }
   };
 
+  // Lobby & Match Handlers
+  const handleLaunchTemplate = (tpl: QuickMatchTemplate) => {
+    p2pRef.current?.destroy();
+    setRoomCode(null);
+    setIsOnlineHost(false);
+    setIsOnlineClient(false);
+
+    const nextSettings: MatchSettings = {
+      ...DEFAULT_MATCH_SETTINGS,
+      ...tpl.settings,
+      seed: Math.floor(100000 + Math.random() * 899999),
+    };
+    const nextSlots: LobbyPlayerSlot[] = [
+      buildDefaultSlot(0, 'human', loadoutIds, '', playerName),
+    ];
+    for (let i = 1; i < nextSettings.maxPlayers; i++) {
+      const preset = CURATED_PRESETS[(i - 1) % CURATED_PRESETS.length];
+      nextSlots.push(
+        buildDefaultSlot(
+          i,
+          'ai',
+          preset.spellIds,
+          preset.id,
+          undefined,
+          tpl.aiDifficulty
+        )
+      );
+    }
+    setMatchSettings(nextSettings);
+    setLobbySlots(nextSlots);
+    setScreen('match-setup');
+  };
+
+  const handleHostOnlineRoom = () => {
+    const code = generateRoomCode();
+    setRoomCode(code);
+    setIsOnlineHost(true);
+    setIsOnlineClient(false);
+
+    const nextSettings: MatchSettings = {
+      ...DEFAULT_MATCH_SETTINGS,
+      maxPlayers: 2,
+      seed: Math.floor(100000 + Math.random() * 899999),
+    };
+    const nextSlots: LobbyPlayerSlot[] = [
+      buildDefaultSlot(0, 'human', loadoutIds, '', playerName),
+      buildDefaultSlot(1, 'remote', CURATED_PRESETS[0].spellIds, CURATED_PRESETS[0].id, 'Waiting for Friend...'),
+    ];
+    setMatchSettings(nextSettings);
+    setLobbySlots(nextSlots);
+    setScreen('match-setup');
+    p2pRef.current?.hostRoom(code);
+    showToast(`Hosted Online Room ${code}! Click Invite Players to copy the join link.`);
+  };
+
+  const handleJoinOnlineRoom = (code: string) => {
+    setRoomCode(code);
+    setIsOnlineClient(true);
+    setIsOnlineHost(false);
+    setScreen('match-setup');
+    p2pRef.current?.joinRoom(code, playerName, loadoutIds);
+  };
+
+  const handleSendChat = (text: string) => {
+    const msg: ChatMessage = {
+      id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      sender: playerName || 'Archmage',
+      text,
+      timestamp: nowTimeStr(),
+    };
+    appendChat(msg);
+    if (isOnlineHost || isOnlineClient) {
+      p2pRef.current?.broadcast({ type: 'CHAT', message: msg });
+    }
+  };
+
+  const handleUpdateSettings = (next: MatchSettings) => {
+    setMatchSettings(next);
+    if (isOnlineHost) {
+      p2pRef.current?.broadcast({ type: 'ROOM_STATE', settings: next, slots: lobbySlots });
+    }
+  };
+
+  const handleUpdateSlots = (next: LobbyPlayerSlot[]) => {
+    setLobbySlots(next);
+    if (isOnlineHost) {
+      p2pRef.current?.broadcast({ type: 'ROOM_STATE', settings: matchSettings, slots: next });
+    }
+  };
+
+  const handleStartMatch = () => {
+    if (isOnlineHost) {
+      p2pRef.current?.broadcast({
+        type: 'START_MATCH',
+        settings: matchSettings,
+        slots: lobbySlots,
+      });
+    }
+    setScreen('match');
+  };
+
+  const handleCopyInviteLink = async () => {
+    if (!roomCode) return;
+    const url = createRoomInviteUrl(roomCode);
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast(`Copied invite link for Room ${roomCode}!`);
+    } catch {
+      showToast(`Share Room Code ${roomCode} with your friends!`);
+    }
+  };
+
   return (
     <>
-      <GameSceneryBackdrop />
+      {screen !== 'match' && <GameSceneryBackdrop />}
 
-      <div
-        className="app-shell"
-        style={
-          {
-            '--book-accent': activeBook.accentColor,
-            '--book-secondary': activeBook.secondaryColor,
-          } as React.CSSProperties
-        }
-      >
-        {/* Top Game Title Banner + Corner LOAD / SAVE / SHARE Buttons */}
-        <header className="game-top-bar">
-          <div className="title-cloud-stage">
-            <TitleCloudsSvg />
-            <h1 className="spell-selection-title">Spell Selection</h1>
-          </div>
-
-          <div className="corner-load-save">
-            <div className="corner-action-row">
-              <button
-                type="button"
-                className="game-btn game-btn-corner"
-                onClick={() => setSaveLoadOpen(true)}
-              >
-                LOAD
-              </button>
-              <button
-                type="button"
-                className="game-btn game-btn-corner"
-                onClick={() => setSaveLoadOpen(true)}
-              >
-                SAVE
-              </button>
-            </div>
-            <button
-              type="button"
-              className="game-btn game-btn-sm"
-              onClick={handleCopyShareLink}
-              disabled={loadoutIds.length === 0}
-              title="Copy shareable link for friends"
-            >
-              SHARE BUILD URL
-            </button>
-          </div>
-        </header>
-
-        {/* Unified Central Dark-Indigo Game Window */}
-        <main className="game-window">
-          <div className="window-meta-strip">
-            <div className="meta-pill-group">
-              <span className="game-meta-tag" style={{ color: '#f4d678' }}>
-                Arcanists Spellbook Builder &amp; Analyzer
-              </span>
-              <span className="game-meta-tag">
-                Restrictions: <strong>Standard (16-Slot)</strong>
-              </span>
-              <span className="game-meta-tag">
-                Spellbooks: <strong>{spellsDb.books.length}</strong>
-              </span>
-            </div>
-            <div className="meta-pill-group">
-              <span className="game-meta-tag">
-                Equipped:{' '}
-                <strong>
-                  {loadoutIds.length}/{spellsDb.maxLoadoutSlots}
-                </strong>
-              </span>
-              <span className="game-meta-tag">
-                Appraisal Rank: <strong>{analysis.grade}</strong>
-              </span>
-            </div>
-          </div>
-
-          {/* 17-Book Single-Row Icon Tray */}
-          <BookSelectorBar
-            books={spellsDb.books}
-            activeBookId={activeBook.id}
-            loadoutIds={loadoutIds}
-            spellById={spellById}
-            onSelectBook={handleSelectBook}
-          />
-
-          {/* Side-by-Side: Left 12-Spell Book Wheel + Right 2x8 Player Spellbook & Charcoal Info Box */}
-          <div className="selection-interior">
-            <BookSpellWheel
-              book={activeBook}
-              loadoutIds={loadoutIds}
-              minLowerTierForLv3={spellsDb.level3MinLowerTierSpells}
-              spellById={spellById}
-              hoveredSpell={hoveredSpell}
-              pinnedSpell={pinnedSpell}
-              infoMode={infoMode}
-              showFamiliarSpells={showFamiliarSpells}
-              onToggleFamiliarView={() => setShowFamiliarSpells((prev) => !prev)}
-              onHoverSpell={setHoveredSpell}
-              onPinSpell={handlePinSpell}
-              onToggleSpell={handleToggleSpell}
-              onEquipFullBook={handleEquipFullBook}
-              onClearBook={handleClearBook}
-            />
-
-            <PlayerSpellbookPanel
-              activeBook={activeBook}
-              loadoutIds={loadoutIds}
-              maxSlots={spellsDb.maxLoadoutSlots}
-              minLowerTierForLv3={spellsDb.level3MinLowerTierSpells}
-              spellById={spellById}
-              bookById={bookById}
-              unlockedFamiliarBook={unlockedFamiliarBook}
-              hoveredSpell={hoveredSpell}
-              pinnedSpell={pinnedSpell}
-              infoMode={infoMode}
-              showFamiliarSpells={showFamiliarSpells}
-              onToggleFamiliarView={() => setShowFamiliarSpells((prev) => !prev)}
-              onHoverSpell={setHoveredSpell}
-              onPinSpell={handlePinSpell}
-              onShowBookInfo={() => {
-                setInfoMode('book');
-                setPinnedSpell(null);
-              }}
-              onRemoveSlot={attemptRemoveSpell}
-              onClearAll={handleClearAll}
-            />
-          </div>
-        </main>
-
-        {/* Bottom Game-Framed Build Effectiveness Analyzer */}
-        <BuildAnalyzer analysis={analysis} />
-
-        {/* Modals */}
-        <SaveLoadModal
-          isOpen={saveLoadOpen}
-          currentLoadoutIds={loadoutIds}
-          savedBuilds={savedBuilds}
-          presets={CURATED_PRESETS}
+      {screen === 'match' && (
+        <MatchArena
+          settings={matchSettings}
+          slots={lobbySlots}
           spellById={spellById}
           bookById={bookById}
-          onClose={() => setSaveLoadOpen(false)}
-          onSaveBuild={handleSaveBuild}
-          onLoadBuild={handleLoadBuild}
-          onDeleteBuild={handleDeleteBuild}
-          onCopyShareLink={handleCopyShareLink}
+          isOnlineMatch={isOnlineHost || isOnlineClient}
+          isOnlineHost={isOnlineHost}
+          myPeerId={myPeerId}
+          incomingPackets={incomingPackets}
+          onConsumePackets={() => setIncomingPackets([])}
+          onBroadcastPacket={(packet) =>
+            p2pRef.current?.broadcast({ type: 'TURN_ACTION', packet })
+          }
+          onExitToSetup={() => setScreen('match-setup')}
+          onEditSpellbook={() => setScreen('spell-selection')}
         />
+      )}
 
-        <PrereqWarningModal
-          spellToRemove={pendingRemoval?.spell ?? null}
-          dependents={pendingRemoval?.dependents ?? []}
-          onCancel={() => setPendingRemoval(null)}
-          onConfirmCascadeRemove={handleConfirmCascadeRemove}
+      {screen === 'lobby' && (
+        <LobbyScreen
+          playerName={playerName}
+          onChangePlayerName={(n) => setPlayerName(savePlayerName(n))}
+          loadoutIds={loadoutIds}
+          spellById={spellById}
+          bookById={bookById}
+          unlockedFamiliarBook={unlockedFamiliarBook}
+          chatMessages={chatMessages}
+          onSendChat={handleSendChat}
+          onEditSpellbook={() => setScreen('spell-selection')}
+          onLaunchTemplate={handleLaunchTemplate}
+          onHostOnlineRoom={handleHostOnlineRoom}
+          onJoinOnlineRoom={handleJoinOnlineRoom}
         />
+      )}
 
-        {toast && (
-          <div
-            className={`toast-banner ${toast.isWarn ? 'is-warn' : ''}`}
-            role="status"
-            aria-live="polite"
-          >
-            {toast.isWarn ? (
-              <AlertTriangle size={16} color="#f59e0b" />
-            ) : (
-              <Sparkles size={16} color="#ffd447" />
-            )}
-            <span>{toast.message}</span>
-          </div>
-        )}
-      </div>
+      {screen === 'match-setup' && (
+        <MatchSetupScreen
+          settings={matchSettings}
+          slots={lobbySlots}
+          isOnlineHost={isOnlineHost}
+          isOnlineClient={isOnlineClient}
+          roomCode={roomCode}
+          p2pStatus={p2pStatus}
+          loadoutIds={loadoutIds}
+          spellById={spellById}
+          bookById={bookById}
+          unlockedFamiliarBook={unlockedFamiliarBook}
+          presets={CURATED_PRESETS}
+          schemes={matchSchemes}
+          chatMessages={chatMessages}
+          onSendChat={handleSendChat}
+          onUpdateSettings={handleUpdateSettings}
+          onUpdateSlots={handleUpdateSlots}
+          onSaveScheme={(name) => {
+            setMatchSchemes(saveMatchScheme(name, matchSettings));
+            showToast(`Saved Match Scheme "${name || 'Custom Scheme'}".`);
+          }}
+          onLoadScheme={(sc) => {
+            handleUpdateSettings({ ...sc.settings });
+            showToast(`Loaded Match Scheme "${sc.name}".`);
+          }}
+          onDeleteScheme={(id) => {
+            setMatchSchemes(deleteMatchScheme(id));
+            showToast('Deleted Match Scheme.');
+          }}
+          onCopyInviteLink={handleCopyInviteLink}
+          onBackToLobby={() => {
+            p2pRef.current?.destroy();
+            setRoomCode(null);
+            setIsOnlineHost(false);
+            setIsOnlineClient(false);
+            setScreen('lobby');
+          }}
+          onEditSpellbook={() => setScreen('spell-selection')}
+          onStartMatch={handleStartMatch}
+          onToggleClientReady={() => {
+            const next = lobbySlots.map((s) =>
+              s.peerId === myPeerId ? { ...s, ready: !s.ready } : s
+            );
+            setLobbySlots(next);
+            p2pRef.current?.broadcast({
+              type: 'PLAYER_READY',
+              slotId: 'client',
+              ready: true,
+              spellIds: loadoutIds,
+              name: playerName,
+            });
+          }}
+        />
+      )}
+
+      {screen === 'spell-selection' && (
+        <div
+          className="app-shell"
+          style={
+            {
+              '--book-accent': activeBook.accentColor,
+              '--book-secondary': activeBook.secondaryColor,
+            } as React.CSSProperties
+          }
+        >
+          {/* Top Game Title Banner + Top-Left LOBBY / PLAY + Top-Right LOAD / SAVE / SHARE */}
+          <header className="game-top-bar">
+            <div className="corner-left-nav">
+              <div className="corner-action-row">
+                <button
+                  type="button"
+                  className="game-btn game-btn-corner"
+                  onClick={() => setScreen('lobby')}
+                >
+                  <Swords size={14} />
+                  LOBBY
+                </button>
+                <button
+                  type="button"
+                  className="game-btn game-btn-corner"
+                  onClick={() => handleLaunchTemplate(QUICK_TEMPLATES[0])}
+                  title="Jump straight to Match Setup vs AI"
+                >
+                  <Play size={14} />
+                  PLAY
+                </button>
+              </div>
+            </div>
+
+            <div className="title-cloud-stage">
+              <TitleCloudsSvg />
+              <h1 className="spell-selection-title">Spell Selection</h1>
+            </div>
+
+            <div className="corner-load-save">
+              <div className="corner-action-row">
+                <button
+                  type="button"
+                  className="game-btn game-btn-corner"
+                  onClick={() => setSaveLoadOpen(true)}
+                >
+                  LOAD
+                </button>
+                <button
+                  type="button"
+                  className="game-btn game-btn-corner"
+                  onClick={() => setSaveLoadOpen(true)}
+                >
+                  SAVE
+                </button>
+              </div>
+              <button
+                type="button"
+                className="game-btn game-btn-sm"
+                onClick={handleCopyShareLink}
+                disabled={loadoutIds.length === 0}
+                title="Copy shareable link for friends"
+              >
+                SHARE BUILD URL
+              </button>
+            </div>
+          </header>
+
+          {/* Unified Central Dark-Indigo Game Window */}
+          <main className="game-window">
+            <div className="window-meta-strip">
+              <div className="meta-pill-group">
+                <span className="game-meta-tag" style={{ color: '#f4d678' }}>
+                  Arcanists Spellbook Builder &amp; Analyzer
+                </span>
+                <span className="game-meta-tag">
+                  Restrictions: <strong>Standard (16-Slot)</strong>
+                </span>
+                <span className="game-meta-tag">
+                  Spellbooks: <strong>{spellsDb.books.length}</strong>
+                </span>
+              </div>
+              <div className="meta-pill-group">
+                <span className="game-meta-tag">
+                  Equipped:{' '}
+                  <strong>
+                    {loadoutIds.length}/{spellsDb.maxLoadoutSlots}
+                  </strong>
+                </span>
+                <span className="game-meta-tag">
+                  Appraisal Rank: <strong>{analysis.grade}</strong>
+                </span>
+              </div>
+            </div>
+
+            {/* 17-Book Single-Row Icon Tray */}
+            <BookSelectorBar
+              books={spellsDb.books}
+              activeBookId={activeBook.id}
+              loadoutIds={loadoutIds}
+              spellById={spellById}
+              onSelectBook={handleSelectBook}
+            />
+
+            {/* Side-by-Side: Left 12-Spell Book Wheel + Right 2x8 Player Spellbook & Charcoal Info Box */}
+            <div className="selection-interior">
+              <BookSpellWheel
+                book={activeBook}
+                loadoutIds={loadoutIds}
+                minLowerTierForLv3={spellsDb.level3MinLowerTierSpells}
+                spellById={spellById}
+                hoveredSpell={hoveredSpell}
+                pinnedSpell={pinnedSpell}
+                infoMode={infoMode}
+                showFamiliarSpells={showFamiliarSpells}
+                onToggleFamiliarView={() => setShowFamiliarSpells((prev) => !prev)}
+                onHoverSpell={setHoveredSpell}
+                onPinSpell={handlePinSpell}
+                onToggleSpell={handleToggleSpell}
+                onEquipFullBook={handleEquipFullBook}
+                onClearBook={handleClearBook}
+              />
+
+              <PlayerSpellbookPanel
+                activeBook={activeBook}
+                loadoutIds={loadoutIds}
+                maxSlots={spellsDb.maxLoadoutSlots}
+                minLowerTierForLv3={spellsDb.level3MinLowerTierSpells}
+                spellById={spellById}
+                bookById={bookById}
+                unlockedFamiliarBook={
+                  analysis.bookBreakdown.find((b) => b.familiarUnlocked) ?? null
+                }
+                hoveredSpell={hoveredSpell}
+                pinnedSpell={pinnedSpell}
+                infoMode={infoMode}
+                showFamiliarSpells={showFamiliarSpells}
+                onToggleFamiliarView={() => setShowFamiliarSpells((prev) => !prev)}
+                onHoverSpell={setHoveredSpell}
+                onPinSpell={handlePinSpell}
+                onShowBookInfo={() => {
+                  setInfoMode('book');
+                  setPinnedSpell(null);
+                }}
+                onRemoveSlot={attemptRemoveSpell}
+                onClearAll={handleClearAll}
+              />
+            </div>
+          </main>
+
+          {/* Bottom Game-Framed Grimoire Appraisal */}
+          <BuildAnalyzer analysis={analysis} />
+
+          {/* Modals */}
+          <SaveLoadModal
+            isOpen={saveLoadOpen}
+            currentLoadoutIds={loadoutIds}
+            savedBuilds={savedBuilds}
+            presets={CURATED_PRESETS}
+            spellById={spellById}
+            bookById={bookById}
+            onClose={() => setSaveLoadOpen(false)}
+            onSaveBuild={handleSaveBuild}
+            onLoadBuild={handleLoadBuild}
+            onDeleteBuild={handleDeleteBuild}
+            onCopyShareLink={handleCopyShareLink}
+          />
+
+          <PrereqWarningModal
+            spellToRemove={pendingRemoval?.spell ?? null}
+            dependents={pendingRemoval?.dependents ?? []}
+            onCancel={() => setPendingRemoval(null)}
+            onConfirmCascadeRemove={handleConfirmCascadeRemove}
+          />
+        </div>
+      )}
+
+      {toast && (
+        <div
+          className={`toast-banner ${toast.isWarn ? 'is-warn' : ''}`}
+          role="status"
+          aria-live="polite"
+        >
+          {toast.isWarn ? (
+            <AlertTriangle size={16} color="#f59e0b" />
+          ) : (
+            <Sparkles size={16} color="#ffd447" />
+          )}
+          <span>{toast.message}</span>
+        </div>
+      )}
     </>
   );
 }
