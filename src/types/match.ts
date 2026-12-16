@@ -264,6 +264,8 @@ export interface WizardEntity {
   vy: number;
   facing: 1 | -1;
   grounded: boolean;
+  /** Waiting at the waterline for a recovery teleport. */
+  inWater?: boolean;
   hp: number;
   maxHp: number;
   shield: number;

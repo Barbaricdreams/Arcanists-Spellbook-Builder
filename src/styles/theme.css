@@ -2573,6 +2573,11 @@ button {
 }
 
 .arena-combat-log {
+  max-height: min(22vh, 158px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  pointer-events: auto;
   position: absolute;
   left: 10px;
   bottom: 78px;

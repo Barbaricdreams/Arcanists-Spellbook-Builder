@@ -21,14 +21,23 @@ export function dispatchBookCast(
   return castExpansionBookSpell(ctx, params);
 }
 
+export type FlightEffects = Pick<BookEngineContext,
+  'portals' | 'traps' | 'wizards' | 'hazards' | 'spawnBurst' | 'spawnFloatingText' | 'applyExplosion'>;
+
+export type AffectedShot = Pick<ProjectileEntity,
+  'x' | 'y' | 'vx' | 'vy' | 'ageFrames' | 'windScale' | 'gravityScale' | 'radius' |
+  'element' | 'spellId' | 'ownerId' | 'damage' | 'blastRadius' | 'knockback' | 'pierceShield' |
+  'arrowStage' | 'frozenByStaticShield' | 'ignoresDeflectors' | 'passesStaticShield' |
+  'portalCooldownFrames' | 'stripsFlameShield'>;
+
 /**
  * Applies mid-flight interactions across portals, wormholes, black holes, gravity wells,
  * vortices, Static Shield freezing, Wind/Flame Shield deflection, Flame Wall, and Arcane Glyphs.
  * Returns 'intercepted' when a projectile is destroyed mid-flight.
  */
 export function stepBookProjectileEffects(
-  ctx: BookEngineContext,
-  p: ProjectileEntity
+  ctx: FlightEffects,
+  p: AffectedShot
 ): 'intercepted' | void {
   if (p.portalCooldownFrames && p.portalCooldownFrames > 0) {
     p.portalCooldownFrames -= 1;

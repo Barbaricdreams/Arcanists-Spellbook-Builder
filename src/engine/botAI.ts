@@ -38,6 +38,7 @@ export interface BotDecision {
   spellId?: string;
   angleRad?: number;
   power?: number;
+  fuseSeconds?: number;
   targetX?: number;
   targetY?: number;
 }
@@ -56,6 +57,7 @@ export type BotStep =
     }
   | {
       kind: 'cast';
+      fuseSeconds?: number;
       spellId: string;
       angleRad: number;
       power: number;
@@ -68,6 +70,7 @@ const TOWER_BREAKERS = new Set(['pebble-shot', 'scatter-rock', 'meteor', 'fissur
 const MAX_MINION_ACTIONS = 3;
 
 interface ShotResult {
+  fuseSeconds?: number;
   score: number;
   ix: number;
   iy: number;
@@ -171,20 +174,15 @@ function bestProjectileShot(
   angles.push(Math.atan2(target.y - bot.y + 8, target.x - bot.x));
   for (const ang of angles) {
     for (const pwr of cfg.archetype === 'projectile-bolt' ? [100] : SHOT_POWERS) {
-      const { x: ix, y: iy, end } = traceShot(engine, bot, cfg, ang, pwr, target, false, 5, 0, false);
-      if (end === 'miss' || end === 'limit') continue;
-      const s =
-        blastScore(
-          engine,
-          bot,
-          ix,
-          iy,
-          cfg.damage * Math.max(1, cfg.projectileCount * 0.5),
-          cfg.blastRadius,
-          cfg.knockback,
-          towerBreaker
-        ) - (cfg.hpCost > 0 ? cfg.hpCost * 0.5 : 0);
-      if (!best || s > best.score) best = { score: s, ix, iy, angleRad: ang, power: pwr };
+      const path = traceShot(engine, bot, cfg, ang, pwr, target, false, 5, 0, false);
+      const lost = ['miss', 'limit', 'blocked'].includes(path.end);
+      const options = cfg.archetype === 'projectile-bomb' ? path.fuseOptions
+        : lost ? [] : [{ x: path.x, y: path.y, fuseSeconds: undefined }];
+      for (const { x: ix, y: iy, fuseSeconds } of options) {
+        const score = blastScore(engine, bot, ix, iy, cfg.damage * Math.max(1, cfg.projectileCount * 0.5),
+          cfg.blastRadius, cfg.knockback, towerBreaker) - cfg.hpCost * 0.5;
+        if (!best || score > best.score) best = { score, ix, iy, angleRad: ang, power: pwr, fuseSeconds };
+      }
     }
   }
   return best;
@@ -252,6 +250,20 @@ export function computeBotDecision(engine: MatchEngine, bot: WizardEntity): BotD
   );
 
   // Turn 0: FTT / NTPS spawn selection.
+  if (bot.inWater) {
+    const spot = pickSafePlateau(engine, bot);
+    if (spot && engine.validateTargetedCast(bot, 'arcane-gate', spot.x, spot.y - 18).ok) {
+      return { action: 'cast', spellId: 'arcane-gate', targetX: spot.x, targetY: spot.y - 18 };
+    }
+    // After heavy terrain destruction the only remaining foothold may be narrow.
+    for (let x = 24; x <= engine.terrain.width - 24; x++) {
+      const y = engine.terrain.findGroundY(x, 24);
+      if (y !== null && engine.validateTargetedCast(bot, 'arcane-gate', x, y - 18).ok) {
+        return { action: 'cast', spellId: 'arcane-gate', targetX: x, targetY: y - 18 };
+      }
+    }
+    return { action: 'pass' };
+  }
   if (engine.turnNumber === 0) {
     return planSpawnGate(engine, bot);
   }
@@ -349,6 +361,7 @@ export function computeBotDecision(engine: MatchEngine, bot: WizardEntity): BotD
       action: 'cast',
       spellId: id,
       angleRad: shot.angleRad + sc.a,
+      fuseSeconds: shot.fuseSeconds,
       power: Math.max(25, Math.min(100, shot.power + sc.p)),
       targetX: target.x,
       targetY: target.y,
@@ -359,7 +372,7 @@ export function computeBotDecision(engine: MatchEngine, bot: WizardEntity): BotD
   for (const id of availableIds) {
     const cfg = engine.combatById.get(id);
     if (!cfg) continue;
-    if (cfg.archetype === 'targeted-strike' && cfg.damage > 0) {
+    if (cfg.archetype === 'targeted-strike' && cfg.damage > 0 && (cfg.isOffensive || target.lichForm)) {
       const jitter = bot.aiDifficulty === 'easy' ? 42 : bot.aiDifficulty === 'normal' ? 18 : 4;
       const tx = target.x + (rng() - 0.5) * jitter;
       const base = blastScore(engine, bot, tx, target.y, cfg.damage, cfg.blastRadius, cfg.knockback);
@@ -466,7 +479,7 @@ function planMinionAction(engine: MatchEngine, bot: WizardEntity, m: MinionEntit
       for (const ang of angles) {
         for (const pwr of ab.kind === 'bolt' ? [100] : SHOT_POWERS) {
           const { x: ix, y: iy, end } = traceMinionShot(engine, m, ab, ang, pwr, false);
-          if (end === 'miss' || end === 'limit') continue;
+          if (end === 'miss' || end === 'limit' || end === 'blocked') continue;
           const s = blastScore(engine, bot, ix, iy, ab.damage, ab.blastRadius, ab.knockback);
           if (!bestShot || s > bestShot.s) bestShot = { s, a: ang, p: pwr };
         }
@@ -526,7 +539,7 @@ export function planBotTurn(engine: MatchEngine, bot: WizardEntity): BotStep[] {
   const steps: BotStep[] = [];
 
   // Minion micro first (so the wizard cast sees the new board). Skipped on Turn 0.
-  if (engine.turnNumber >= 1) {
+  if (!bot.inWater && engine.turnNumber >= 1) {
     const minions = engine.minions.filter(
       (m) => m.alive && m.ownerId === bot.id && !m.actedThisTurn && !m.spawnedThisTurn
     );
@@ -556,6 +569,7 @@ export function planBotTurn(engine: MatchEngine, bot: WizardEntity): BotStep[] {
     spellId: decision.spellId ?? 'arcane-gate',
     angleRad: decision.angleRad ?? -0.6,
     power: decision.power ?? 70,
+    fuseSeconds: decision.fuseSeconds,
     targetX: decision.targetX ?? bot.x,
     targetY: decision.targetY ?? bot.y,
   });
@@ -627,9 +641,11 @@ export function executeBotTurn(
           });
           break;
         case 'cast':
-          engine.castSpell(bot.id, step.spellId, step.angleRad, step.power, step.targetX, step.targetY);
+          if (!engine.castSpell(bot.id, step.spellId, step.angleRad, step.power, step.targetX, step.targetY,
+            { fuseSeconds: step.fuseSeconds })) break;
           emit?.({
             type: 'CAST_SPELL',
+            fuseSeconds: step.fuseSeconds,
             wizardId: bot.id,
             spellId: step.spellId,
             angleRad: step.angleRad,

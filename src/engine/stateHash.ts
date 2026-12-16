@@ -43,7 +43,7 @@ export function hashEngineState(engine: MatchEngine): number {
     f.int(w.y);
     f.int(w.hp);
     f.int(w.shield);
-    f.byte(w.alive ? 1 : 0);
+    f.byte(w.alive ? (w.inWater ? 2 : 1) : 0);
   }
   for (const m of engine.minions) {
     f.str(m.id);

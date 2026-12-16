@@ -17,7 +17,13 @@ export function frameArena(cam: ArenaCamera, engine: MatchEngine, width: number,
   if (!cam.manualPan) {
     let x = focus.x;
     let y = focus.y;
-    if (cam.autoFit) {
+    if (cam.autoFit && 'inWater' in focus && focus.inWater && engine.phase === 'aiming') {
+      // Frame dry land across the map while the player chooses a return spot.
+      const fit = Math.min(1.35, width / (terrain.width + 48), height / (engine.waterY + 190));
+      cam.zoom += (Math.max(0.35, fit) - cam.zoom) * ease;
+      x = terrain.width / 2;
+      y = engine.waterY / 2 + 20;
+    } else if (cam.autoFit) {
       // Hold a common frame for duels so a turn change doesn't swing the camera across the map.
       let left = x, right = x, top = y, bottom = y;
       if (!engine.settings.ntps || engine.turnNumber > 0) {

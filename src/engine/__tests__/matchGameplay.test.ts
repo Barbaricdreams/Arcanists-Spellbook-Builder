@@ -3,6 +3,7 @@ import data from '../../data/spellsData.json';
 import type { SpellsDatabase } from '../../types/spells';
 import { createLookupMaps } from '../../utils/rules';
 import { DEFAULT_MATCH_SETTINGS, buildDefaultSlot } from '../../utils/matchStorage';
+import { executeBotTurn } from '../botAI';
 import { MatchEngine } from '../matchEngine';
 import { createMinionEntity, SUMMON_RADIUS } from '../minionCatalog';
 import { traceShot, traceMinionShot } from '../flight';
@@ -194,5 +195,169 @@ describe('Flight and turn resolution', () => {
     expect(engine.projectiles).toHaveLength(0);
     expect(engine.phase).toBe('aiming');
     expect(engine.getActiveWizard()?.id).toBe(b.id);
+  });
+});
+
+describe('Water recovery', () => {
+  it('survives a knockback off a ledge and uses the next turn to Gate back to land', () => {
+    const { engine, a, b, tick } = duel(['arcane-flash', 'arcane-gate'], false);
+    engine.terrain.solidMask.fill(0);
+    engine.terrain.addTerrainRect(230, 232, 150, 20, '#654321');
+    b.x = 292;
+    expect(engine.castSpell(a.id, 'arcane-flash', 0, 100, b.x, b.y)).toBe(true);
+    expect(b.vx).toBeGreaterThan(0);
+    const afterHit = b.hp;
+    tick(25);
+    expect(engine.phase).toBe('turn-transition');
+    expect(engine.getActiveWizard()?.id).toBe(a.id);
+    tick(75);
+    expect(b.inWater).toBe(true);
+    expect(b.hp).toBe(afterHit);
+    expect(b.alive).toBe(true);
+    expect(engine.phase).toBe('aiming');
+    expect(engine.getActiveWizard()?.id).toBe(b.id);
+    expect(engine.selectedSpellId).toBe('arcane-gate');
+    const x = b.x;
+    engine.moveSelectedUnit(1, 'high');
+    tick(30);
+    expect(b.x).toBe(x);
+    expect(b.y).toBe(engine.waterY);
+    expect(engine.castSpell(b.id, 'arcane-flash', 0, 100, a.x, a.y)).toBe(false);
+    expect(engine.castSpell(b.id, 'arcane-gate', 0, 0, 170, engine.waterY)).toBe(false);
+    expect(engine.castSpell(b.id, 'arcane-gate', 0, 0, 170, 229)).toBe(false);
+    expect(engine.castSpell(b.id, 'arcane-gate', 0, 0, 880, 100)).toBe(false);
+    expect(b.spellsCast).toBe(0);
+    expect(engine.validateTargetedCast(b, 'arcane-gate', 180, 200).landing).toEqual({ x: 180, y: 220 });
+    expect(engine.castSpell(b.id, 'arcane-gate', 0, 0, 180, 200)).toBe(true);
+    expect(b.inWater).toBe(false);
+    expect(b.x).toBe(180);
+    expect(b.cooldowns['arcane-gate']).toBe(5);
+    tick(30);
+    expect(b.grounded).toBe(true);
+    expect(engine.getActiveWizard()?.id).toBe(a.id);
+    expect(engine.logs.filter(l => l.text.startsWith(b.name + ' fell into'))).toHaveLength(1);
+    expect(a.inWater).toBe(true);
+    expect(engine.selectedSpellId).toBe('arcane-gate');
+  });
+
+  it('leaves the current caster alone when a different wizard sinks and restores recovery across a sync', () => {
+    const { engine, a, b, tick } = duel(['fire-ball', 'arcane-gate'], false);
+    Object.assign(b, { y: engine.waterY + 2, shield: 50, bleedTurns: 3, staticShieldTurns: 2 });
+    tick(3);
+    expect(engine.getActiveWizard()?.id).toBe(a.id);
+    expect(engine.selectedSpellId).toBe('fire-ball');
+    expect(b).toMatchObject({ inWater: true, shield: 0, bleedTurns: 0, staticShieldTurns: 2 });
+    engine.endTurn();
+    tick(25);
+    const peer = duel(['fire-ball', 'arcane-gate'], false).engine;
+    peer.applySyncSnapshot(engine.exportSyncSnapshot());
+    expect(peer.getActiveWizard()?.inWater).toBe(true);
+    expect(peer.selectedSpellId).toBe('arcane-gate');
+    peer.applyTurnActionPacket({ type: 'CAST_SPELL', wizardId: b.id, spellId: 'arcane-gate',
+      angleRad: 0, power: 50, targetX: 550, targetY: 195 });
+    expect(peer.wizards[1]).toMatchObject({ inWater: false, x: 550, alive: true });
+    expect(peer.phase).toBe('turn-transition');
+  });
+
+  it('handles a second fall, rising water and a bot with no Gate slot', () => {
+    const { engine, a, tick } = duel(['fire-ball'], false);
+    a.controller = 'ai';
+    a.y = engine.waterY + 1;
+    tick(1);
+    engine.waterY -= 12;
+    tick(3);
+    expect(a.y).toBe(engine.waterY);
+    expect(engine.selectedSpellId).toBe('arcane-gate');
+    executeBotTurn(engine, a);
+    expect(a.inWater).toBe(false);
+    expect(a.spellIds).toEqual(['fire-ball']);
+    expect(engine.canWizardCastSpell(a, 'arcane-gate').ok).toBe(false);
+    tick(28);
+    a.y = engine.waterY + 1;
+    tick(2);
+    expect(a.inWater).toBe(true);
+    expect(engine.logs.filter(l => l.text.includes('fell into'))).toHaveLength(2);
+  });
+
+  it('keeps a real defeat lethal even if the wizard has already sunk', () => {
+    const { engine, a, b, tick } = duel(['arcane-gate'], false);
+    b.y = engine.waterY + 1;
+    tick(3);
+    expect(b.alive).toBe(true);
+    engine.damageWizard(b, b.hp + 20, a.id, 'normal', true);
+    expect(b.alive).toBe(false);
+    expect(engine.phase).toBe('finished');
+  });
+
+  it('can escape a second time while ordinary Gate is recharging', () => {
+    const { engine, a, tick } = duel(['arcane-gate'], false);
+    a.cooldowns['arcane-gate'] = 3;
+    expect(engine.canWizardCastSpell(a, 'arcane-gate').ok).toBe(false);
+    a.y = engine.waterY + 1;
+    tick(1);
+    expect(engine.canWizardCastSpell(a, 'arcane-gate').ok).toBe(true);
+    const cam = { x: a.x, y: a.y, zoom: 1.35, autoFit: true, manualPan: false };
+    frameArena(cam, engine, 1080, 720, 2);
+    expect(cam.zoom * engine.terrain.width).toBeLessThan(1080);
+    expect(engine.castSpell(a.id, 'arcane-gate', 0, 0, 500, 219)).toBe(true);
+    expect(a.y).toBe(208);
+    expect(a.cooldowns['arcane-gate']).toBe(5);
+  });
+
+  it('lets a wizard with a Seahorse stand on the surface', () => {
+    const { engine, a, tick } = duel();
+    Object.assign(a, { y: engine.waterY - 12, familiarBookId: 'seas', familiarLevel: 1 });
+    tick(40);
+    expect(a).toMatchObject({ grounded: true, inWater: false, y: engine.waterY - 12 });
+    expect(engine.selectedSpellId).toBe('fire-ball');
+  });
+});
+
+describe('Aim assist and actual flight', () => {
+  it.each([1, 2, 3, 4, 5])('predicts a %is fuse through terrain bounces', (fuseSeconds) => {
+    const { engine, a, b, tick } = duel(['lava-bomb']);
+    b.x = 1050;
+    const cfg = engine.combatById.get('lava-bomb')!;
+    const path = traceShot(engine, a, cfg, -0.3, 45, b, false, fuseSeconds);
+    expect(path.rebounds.length).toBeGreaterThan(0);
+    expect(path.end).toBe('impact');
+    expect(path.frames).toBe(fuseSeconds * 60);
+    expect(engine.castSpell(a.id, 'lava-bomb', -0.3, 45, b.x, b.y, { fuseSeconds })).toBe(true);
+    const bomb = engine.projectiles[0];
+    tick(fuseSeconds * 60);
+    expect(engine.projectiles).not.toContain(bomb);
+    expect(bomb.x).toBeCloseTo(path.x);
+    expect(bomb.y).toBeCloseTo(path.y);
+  });
+
+  it('previews a shield deflection without spending the shield', () => {
+    const { engine, a, b, tick } = duel(['fire-ball']);
+    b.flameShieldTurns = 3;
+    const path = traceShot(engine, a, engine.combatById.get('fire-ball')!, 0, 100, b);
+    expect(b.flameShieldSuppressed).toBeFalsy();
+    expect(path.x).toBeLessThan(b.x - 38);
+    expect(engine.castSpell(a.id, 'fire-ball', 0, 100, b.x, b.y)).toBe(true);
+    const shot = engine.projectiles[0];
+    tick(path.frames);
+    expect(b.flameShieldSuppressed).toBe(true);
+    expect(shot.x).toBeCloseTo(path.x);
+    expect(shot.y).toBeCloseTo(path.y);
+  });
+
+  it('routes the practice path and projectile through a portal pair', () => {
+    const { engine, a, b, tick } = duel();
+    b.x = 800;
+    for (const [id, linkedPortalId, x] of [['west', 'east', 320], ['east', 'west', 680]] as const) {
+      engine.portals.push({ id, ownerId: a.id, kind: 'arcane-portal', x, y: 202,
+        linkedPortalId, radius: 18, turnsRemaining: 5, color: '#abc', alive: true });
+    }
+    const path = traceShot(engine, a, engine.combatById.get('fire-ball')!, 0, 100, b);
+    expect(path.x).toBeGreaterThan(750);
+    expect(engine.castSpell(a.id, 'fire-ball', 0, 100, b.x, b.y)).toBe(true);
+    const shot = engine.projectiles[0];
+    tick(path.frames);
+    expect(shot.x).toBeCloseTo(path.x);
+    expect(shot.y).toBeCloseTo(path.y);
+    expect(b.hp).toBe(b.maxHp - 50);
   });
 });

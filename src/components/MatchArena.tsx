@@ -651,9 +651,14 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       soundEngine.playTurnStart();
     }
     setTurnToast({ label: `Turn ${snapshot.turnNumber} — ${activeWizard.name}`, color: activeWizard.color });
+  }, [snapshot?.turnNumber, snapshot?.activeWizardId, snapshot?.phase, canControlActive]);
+
+  // A quick free action can leave aiming before the notification expires.
+  useEffect(() => {
+    if (!turnToast) return;
     const tid = window.setTimeout(() => setTurnToast(null), 1700);
     return () => window.clearTimeout(tid);
-  }, [snapshot?.turnNumber, snapshot?.activeWizardId, snapshot?.phase, canControlActive]);
+  }, [turnToast]);
 
   // Keep aiming state synced when selected spell or active turn changes
   useEffect(() => {
@@ -669,7 +674,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       );
       setArrowTargetSet(false);
     }
-  }, [snapshot?.selectedSpellId, snapshot?.activeWizardId, snapshot?.turnNumber, snapshot?.selectedUnitId]);
+  }, [snapshot?.selectedSpellId, snapshot?.activeWizardId, snapshot?.turnNumber, snapshot?.selectedUnitId, activeWizard?.inWater]);
 
   const fireMinionAbility = (powerValue: number, targetX: number, targetY: number) => {
     const engine = engineRef.current;
@@ -796,7 +801,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         } else if (engine && hudWizardRef.current) {
           const digit = Number(e.code.replace('Digit', ''));
           const slotIdx = digit === 0 ? 9 : digit - 1;
-          const allSpells = engine.turnNumber === 0 ? ['arcane-gate']
+          const allSpells = engine.turnNumber === 0 || hudWizardRef.current.inWater ? ['arcane-gate']
             : [...hudWizardRef.current.spellIds, ...hudWizardRef.current.familiarSpells];
           const chosenId = allSpells[slotIdx];
           if (chosenId) handleSelectSpell(chosenId);
@@ -1132,7 +1137,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     ? engineRef.current?.canWizardCastSpell(displayWizard, selectedCfg.spell.id) : null;
   const ability = selectedMinion?.abilities.find(a => a.id === snapshot?.selectedMinionAbilityId);
   const mode = selectedCfg?.archetype;
-  const hint = selectedMinion
+  const hint = activeWizard?.inWater ? 'In water · Click open space above land to return'
+    : selectedMinion
     ? selectedMinion.actedThisTurn ? 'Already acted · C to switch' : ability?.kind === 'projectile' ? 'Hold to charge' : 'Click to use'
     : !selectedCheck?.ok ? selectedCheck?.reason
     : mode === 'projectile-arrow' ? arrowTargetSet ? 'Hold to launch · Right-click to clear' : 'Click a target, then hold to launch'
@@ -1510,7 +1516,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       {/* Collapsible Floating Combat Log (Bottom-Left) */}
       {snapshot && showLog && (
         <div className="arena-combat-log">
-          {snapshot.logs.slice(0, 5).map((entry) => (
+          {snapshot.logs.map((entry) => (
             <div key={entry.id} className={`arena-log-line tone-${entry.tone}`}>
               <strong>[T{entry.turn}]</strong> {entry.text}
             </div>
@@ -1558,8 +1564,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                 </div>
                 <p className="arena-tooltip-desc">{hoveredHotbarSpell.description}</p>
                 <div className="arena-tooltip-meta">
-                  <span>{settings.sandbox || hoveredCfg?.maxCharges === -1 ? 'Unlimited' : `${Math.max(0, (hoveredCfg?.maxCharges ?? 0) - (displayWizard.chargesUsed[hoveredHotbarSpell.id] ?? 0))} uses left`}</span>
-                  {!settings.sandbox && <span>Cooldown {hoveredCfg?.cooldownTurns} turns</span>}
+                  {displayWizard.inWater ? <span>Recovery · Ends your turn</span> : <span>{settings.sandbox || hoveredCfg?.maxCharges === -1 ? 'Unlimited' : `${Math.max(0, (hoveredCfg?.maxCharges ?? 0) - (displayWizard.chargesUsed[hoveredHotbarSpell.id] ?? 0))} uses left`}</span>}
+                  {!displayWizard.inWater && !settings.sandbox && <span>Cooldown {hoveredCfg?.cooldownTurns} turns</span>}
                   {!settings.sandbox && hoveredCfg && hoveredCfg.initialCooldown > 0 && (
                     <span>Wait: Turn {hoveredCfg.initialCooldown + 1}+</span>
                   )}
@@ -1582,6 +1588,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                   <span><strong>LMB Click</strong> Fire Bolt Immediately / Target</span>
                   <span><strong>Alt + Aim</strong> Extend Shot Outward</span>
                   <span><strong>1–5 (Bomb)</strong> Fuse · <strong>1–0</strong> Spell Slot</span>
+                  <span><strong>Aim assist</strong> Amber ticks show bounces · Ring shows bomb blast · Red × means blocked</span>
                   <span><strong>Arrows / RMB Drag</strong> Pan Camera</span>
                   <span><strong>V</strong> Center · <strong>C</strong> Cycle Minion · <strong>Q</strong> Pass</span>
                 </div>
@@ -1631,7 +1638,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
             ) : null}
 
             {/* Unit Switcher & Minion Cap Strip (C / N cycling) */}
-            {ownedMinions.length > 0 && canControlActive && activeWizard && (
+            {ownedMinions.length > 0 && canControlActive && activeWizard && !activeWizard.inWater && (
               <div className="arena-unit-switcher" aria-label="Controllable Units">
                 <span className="arena-minion-cap">
                   Minions {snapshot.activeMinionCount}/{snapshot.maxMinionCap}
@@ -1708,7 +1715,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                 className={`arena-crimson-hotbar ${!canControlActive ? 'is-waiting-turn' : ''}`}
                 aria-label="In-Match Spell Hotbar"
               >
-                {activeBook && (
+                {activeBook && !displayWizard.inWater && (
                   <button
                     type="button"
                     className="arena-familiar-orb"
@@ -1727,7 +1734,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                   </button>
                 )}
 
-                {(snapshot.turnNumber === 0 ? ['arcane-gate'] : [...displayWizard.spellIds, ...displayWizard.familiarSpells]).map((sid, idx) => {
+                {(snapshot.turnNumber === 0 || displayWizard.inWater ? ['arcane-gate'] : [...displayWizard.spellIds, ...displayWizard.familiarSpells]).map((sid, idx) => {
                   const spell = spellById.get(sid);
                   const cfg = engineRef.current?.combatById.get(sid);
                   if (!spell || !cfg) return null;
@@ -1738,10 +1745,10 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                   };
                   const used = displayWizard.chargesUsed[sid] ?? 0;
                   const remCharges =
-                    settings.sandbox || cfg.maxCharges < 0
+                    displayWizard.inWater || settings.sandbox || cfg.maxCharges < 0
                       ? null
                       : Math.max(0, cfg.maxCharges - used);
-                  const cd = displayWizard.cooldowns[sid] ?? 0;
+                  const cd = displayWizard.inWater ? 0 : displayWizard.cooldowns[sid] ?? 0;
                   const initWait =
                     !settings.sandbox &&
                     cfg.initialCooldown > 0 &&

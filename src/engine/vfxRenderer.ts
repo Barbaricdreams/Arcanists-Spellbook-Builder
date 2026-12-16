@@ -2213,6 +2213,12 @@ export function drawWizardOverheadHud(
   ctx.strokeText(label, w.x, by - 5);
   ctx.fillStyle = isCurrent ? '#ffd447' : '#f8fafc';
   ctx.fillText(label, w.x, by - 5);
+  if (w.inWater) {
+    ctx.font = 'bold 10px sans-serif';
+    ctx.strokeText('GATE', w.x, by + 17);
+    ctx.fillStyle = '#a5f3fc';
+    ctx.fillText('GATE', w.x, by + 17);
+  }
 
   ctx.restore();
 }
@@ -2377,7 +2383,7 @@ export interface ArcanistsAimRenderParams {
   summons: { x: number; y: number; radius: number }[];
   tint: string;
   blastRadius: number;
-  targetValidation: { ok: boolean; reason?: string; maxRange: number };
+  targetValidation: { ok: boolean; reason?: string; maxRange: number; landing?: { x: number; y: number } };
   timeSec: number;
 }
 
@@ -2453,7 +2459,37 @@ export function drawArcanistsAimOverlay(
       }
       ctx.stroke();
       ctx.fill();
+      ctx.strokeStyle = '#ffbb74';
+      for (const bounce of path.rebounds) {
+        ctx.beginPath();
+        ctx.moveTo(bounce.x - 4, bounce.y - 3);
+        ctx.lineTo(bounce.x, bounce.y + 1);
+        ctx.lineTo(bounce.x + 4, bounce.y - 3);
+        ctx.stroke();
+      }
       if (path.end === 'limit' || path.end === 'miss') continue;
+      if (path.end === 'blocked') {
+        ctx.strokeStyle = '#ff9caa';
+        ctx.lineWidth = 2.3;
+        ctx.beginPath();
+        ctx.moveTo(path.x - 5, path.y - 5);
+        ctx.lineTo(path.x + 5, path.y + 5);
+        ctx.moveTo(path.x + 5, path.y - 5);
+        ctx.lineTo(path.x - 5, path.y + 5);
+        ctx.stroke();
+        continue;
+      }
+      if (path.end === 'impact' && archetype === 'projectile-bomb' && !selectedMinion) {
+        ctx.save();
+        ctx.setLineDash([4, 5]);
+        ctx.strokeStyle = '#fef3b7';
+        ctx.fillStyle = 'rgba(255,183,70,0.09)';
+        ctx.beginPath();
+        ctx.arc(path.x, path.y, blastRadius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.strokeStyle = path.end === 'bounce' ? '#ffbb74' : '#fffbe6';
       ctx.beginPath();
       ctx.arc(path.x, path.y, 5, 0, Math.PI * 2);
@@ -2523,6 +2559,26 @@ export function drawArcanistsAimOverlay(
     if (targetValidation.ok) {
       const validColor = archetype === 'targeted-teleport' ? '#38bdf8' : '#4ade80';
       if (archetype === 'targeted-teleport') {
+        const landing = targetValidation.landing;
+        if (landing) {
+          ctx.save();
+          ctx.strokeStyle = '#99f6e4';
+          ctx.lineWidth = 1.8;
+          if (landing.y > targetY + 22) {
+            ctx.setLineDash([4, 5]);
+            ctx.beginPath();
+            ctx.moveTo(landing.x, targetY + 22);
+            ctx.lineTo(landing.x, landing.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          ctx.fillStyle = 'rgba(45,212,191,0.32)';
+          ctx.beginPath();
+          ctx.ellipse(landing.x, landing.y - 2, 17, 4.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
         const g = ctx.createRadialGradient(targetX, targetY, 2, targetX, targetY, 22 * pulse);
         g.addColorStop(0, 'rgba(125, 211, 252, 0.45)');
         g.addColorStop(1, 'rgba(56, 189, 248, 0)');

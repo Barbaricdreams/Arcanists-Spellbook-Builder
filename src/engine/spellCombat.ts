@@ -159,6 +159,7 @@ const matchLimits: Partial<Record<string, [uses: number, interval: number]>> = {
   'arcane-arrow': [-1, 1],
   'arcane-bomb': [-1, 1],
   'arcane-tower': [-1, 5],
+  'arcane-gate': [-1, 5],
   'ice-ball': [-1, 1],
   'ice-bomb': [2, 1],
   'frost-shards': [4, 1],

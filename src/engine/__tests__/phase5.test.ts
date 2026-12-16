@@ -52,7 +52,9 @@ function createTestSettings(overrides: Partial<MatchSettings> = {}): MatchSettin
 function advanceTurns(engine: MatchEngine, count: number): void {
   for (let i = 0; i < count; i++) {
     engine.endTurn();
-    for (let f = 0; f < 10; f++) engine.stepAccumulated(0.05);
+    // A strike may knock a wizard into the air. Wait for landing or water recovery.
+    for (let f = 0; f < 80 && engine.phase === 'turn-transition'; f++) engine.stepAccumulated(0.05);
+    expect(engine.phase).not.toBe('turn-transition');
   }
 }
 

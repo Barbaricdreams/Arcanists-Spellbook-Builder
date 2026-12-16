@@ -1,4 +1,8 @@
-import { advanceFlight, escapedSky, boltVelocity, launchVelocity, minionLaunch, traceMinionShot, traceShot, findUnitContact, MAX_FLIGHT_FRAMES } from './flight';
+import {
+  advanceFlight, escapedSky, boltVelocity, launchVelocity, minionLaunch,
+  traceMinionShot, traceShot, findUnitContact, MAX_FLIGHT_FRAMES,
+  reboundTerrain, reboundTower, reboundUnit,
+} from './flight';
 import { isLevel3Unlocked } from '../utils/rules';
 import type { Spell, Spellbook } from '../types/spells';
 import type {
@@ -86,8 +90,6 @@ import {
   MAX_LAUNCH_SPEED,
   MAX_TURNS_DRAW,
   computeSpellOrigin,
-  estimateTerrainNormal,
-  reflectVelocity,
   roundFix,
   stepHorizontalWalk,
 } from './physics';
@@ -427,6 +429,7 @@ export class MatchEngine {
         hp: isMonster ? ARCANE_MONSTER_HP : this.settings.startingHealth,
         maxHp: isMonster ? ARCANE_MONSTER_HP : this.settings.startingHealth,
         shield: 0,
+        inWater: false,
         alive: true,
         spellIds,
         chargesUsed: {},
@@ -726,6 +729,9 @@ export class MatchEngine {
     const cfg = this.combatById.get(spellId);
     if (!spell || !cfg) return { ok: false, reason: 'Unknown spell' };
     if (!wizard.alive) return { ok: false, reason: 'Defeated' };
+    if (wizard.inWater) {
+      return spellId === 'arcane-gate' ? { ok: true } : { ok: false, reason: 'Use Arcane Gate to leave the water' };
+    }
     if (this.turnNumber !== 0 && !wizard.spellIds.includes(spellId) && !wizard.familiarSpells.includes(spellId)) {
       return { ok: false, reason: 'Not equipped' };
     }
@@ -820,7 +826,7 @@ export class MatchEngine {
     spellId: string,
     targetX: number,
     targetY: number
-  ): { ok: boolean; reason?: string; maxRange: number } {
+  ): { ok: boolean; reason?: string; maxRange: number; landing?: { x: number; y: number } } {
     const cfg = this.combatById.get(spellId);
     if (!cfg) return { ok: false, reason: 'Unknown spell', maxRange: Infinity };
     if (!cfg.archetype.startsWith('targeted')) return { ok: true, maxRange: Infinity };
@@ -849,11 +855,23 @@ export class MatchEngine {
         if (idxInOrder < this.wizards.length / 2) checkX = Math.min(half - 24, checkX);
         else checkX = Math.max(half + 24, checkX);
       }
+      if (wizard.inWater) checkX = Math.max(24, Math.min(this.terrain.width - 24, checkX));
       if (targetY >= this.waterY - 6) {
         return { ok: false, reason: 'Cannot Gate Into Water', maxRange: cfg.maxRange };
       }
       if (this.terrain.isSolid(checkX, targetY) || this.terrain.isSolid(checkX, targetY - 8)) {
         return { ok: false, reason: 'Blocked by Terrain', maxRange: cfg.maxRange };
+      }
+      if (wizard.inWater) {
+        const y = Math.max(24, Math.min(this.waterY - 22, targetY));
+        const ground = this.terrain.findGroundY(checkX, y);
+        if (ground === null || ground >= this.waterY) {
+          return { ok: false, reason: 'Aim above dry land', maxRange: Infinity };
+        }
+        if (this.terrain.isSolid(checkX, y - 10) || this.terrain.isSolid(checkX, y)) {
+          return { ok: false, reason: 'Blocked by Terrain', maxRange: Infinity };
+        }
+        return { ok: true, maxRange: Infinity, landing: { x: checkX, y: ground } };
       }
     } else if (cfg.archetype === 'targeted-terrain') {
       if (targetY >= this.waterY - 2) {
@@ -892,7 +910,7 @@ export class MatchEngine {
   private selectFirstCastableSpell(): void {
     const w = this.getActiveWizard();
     if (!w) return;
-    if (this.turnNumber === 0) {
+    if (this.turnNumber === 0 || w.inWater) {
       this.selectedSpellId = 'arcane-gate';
       return;
     }
@@ -915,6 +933,7 @@ export class MatchEngine {
     const list: Array<{ id: string; label: string; x: number; y: number }> = [
       { id: active.id, label: active.name, x: active.x, y: active.y },
     ];
+    if (active.inWater) return list;
     for (const m of this.minions) {
       if (m.alive && m.ownerId === active.id) {
         list.push({ id: m.id, label: m.name, x: m.x, y: m.y });
@@ -925,7 +944,7 @@ export class MatchEngine {
 
   getSelectedMinion(): MinionEntity | null {
     const active = this.getActiveWizard();
-    if (!active || !this.selectedUnitId || this.selectedUnitId === active.id) return null;
+    if (!active || active.inWater || !this.selectedUnitId || this.selectedUnitId === active.id) return null;
     return (
       this.minions.find(
         (m) => m.alive && m.ownerId === active.id && m.id === this.selectedUnitId
@@ -943,7 +962,7 @@ export class MatchEngine {
 
   private selectUnitImpl(unitId: string): boolean {
     const active = this.getActiveWizard();
-    if (!active) return false;
+    if (!active || (active.inWater && unitId !== active.id)) return false;
     if (unitId === active.id) {
       this.selectedUnitId = active.id;
       this.selectedMinionAbilityId = null;
@@ -1145,7 +1164,7 @@ export class MatchEngine {
     const active = this.getActiveWizard();
     if (!active || !active.alive || this.phase !== 'aiming') return;
     if (this.turnDelayRemaining > 0) return;
-    if ((this.settings.noMovement && this.turnNumber >= 2) || active.frozenTurns > 0) return;
+    if ((this.settings.noMovement && this.turnNumber >= 2) || active.inWater || active.frozenTurns > 0) return;
 
     const selectedMinion = this.getSelectedMinion();
     if (selectedMinion) {
@@ -1208,7 +1227,7 @@ export class MatchEngine {
     const w = this.getActiveWizard();
     if (!w || !w.alive || this.phase !== 'aiming') return;
     if (this.turnDelayRemaining > 0) return;
-    if ((this.settings.noMovement && this.turnNumber >= 2) || w.frozenTurns > 0) return;
+    if ((this.settings.noMovement && this.turnNumber >= 2) || w.inWater || w.frozenTurns > 0) return;
 
     const prevX = w.x;
     const prevY = w.y;
@@ -1320,7 +1339,7 @@ export class MatchEngine {
   private upgradeFamiliarImpl(wizardId: string): boolean {
     const w = this.wizards.find((x) => x.id === wizardId);
     if (!w || !w.alive || this.phase !== 'aiming') return false;
-    if (w !== this.getActiveWizard() || !w.familiarBookId || w.familiarLevel >= 5) return false;
+    if (w.inWater || w !== this.getActiveWizard() || !w.familiarBookId || w.familiarLevel >= 5) return false;
     if (w.hp <= 20) return false;
 
     const book = this.bookById.get(w.familiarBookId);
@@ -1472,7 +1491,9 @@ export class MatchEngine {
 
     // Record usage & book cast count
     w.spellsCast += 1;
-    if (!(this.turnNumber === 0 && (this.settings.ftt || this.settings.ntps))) {
+    const recovery = w.inWater && spellId === 'arcane-gate';
+    // Temporary recovery access never adds a slot to the equipped loadout.
+    if (this.turnNumber !== 0 && (!recovery || w.spellIds.includes('arcane-gate'))) {
       w.chargesUsed[spellId] = (w.chargesUsed[spellId] ?? 0) + 1;
       if (!this.settings.sandbox && cfg.cooldownTurns > 0) {
         w.cooldowns[spellId] = cfg.cooldownTurns + 1;
@@ -1769,8 +1790,17 @@ export class MatchEngine {
           else minX = half + 24;
         }
         const clampedX = Math.max(minX, Math.min(maxX, targetX));
-        const clampedY = Math.max(24, Math.min(this.waterY - 22, targetY));
-        const shelter = findShelteringTower(w, this.towers);
+        let clampedY = Math.max(24, Math.min(this.waterY - 22, targetY));
+        if (recovery) {
+          const surface = this.terrain.findGroundY(clampedX, clampedY);
+          if (surface !== null) clampedY = Math.min(clampedY, surface - 12);
+        }
+        const shelter = recovery ? null : findShelteringTower(w, this.towers);
+        if (recovery) {
+          w.inWater = false;
+          w.flying = w.shiningPowerActive;
+          this.addLog(`${w.name} returned from the water with Arcane Gate.`, 'info');
+        }
         const origX = w.x;
         const origY = w.y;
         this.spawnBurst(origX, origY, accent, 16);
@@ -2192,7 +2222,7 @@ export class MatchEngine {
     targetY: number
   ): boolean {
     const owner = this.wizards.find((w) => w.id === wizardId);
-    if (!owner || !owner.alive || this.phase !== 'aiming') return false;
+    if (!owner || !owner.alive || owner.inWater || this.phase !== 'aiming') return false;
     if (this.turnDelayRemaining > 0) return false;
     const active = this.getActiveWizard();
     if (!active || active.id !== owner.id) return false;
@@ -2548,11 +2578,17 @@ export class MatchEngine {
       }
     }
 
-    // 2. Step Wizard gravity, mount sync & water drowning
+    // 2. Step wizard gravity, mounts and water recovery
     for (const w of this.wizards) {
       if (!w.alive) continue;
       if (w.hitFlashFrames > 0) w.hitFlashFrames -= 1;
       if (w.dismountCooldownFrames > 0) w.dismountCooldownFrames -= 1;
+      if (w.inWater) {
+        // Follow rising water without triggering another entry each frame.
+        w.y = this.waterY;
+        w.vx = w.vy = 0;
+        continue;
+      }
 
       if (w.mountedOnId) {
         const mount = this.minions.find((m) => m.id === w.mountedOnId && m.alive);
@@ -2589,6 +2625,13 @@ export class MatchEngine {
         if (w.x <= 20 && w.vx < 0) w.vx = Math.abs(w.vx);
         if (w.x >= this.terrain.width - 20 && w.vx > 0) w.vx = -Math.abs(w.vx);
       }
+      // An active Seahorse grants surface walking before the submersion check.
+      if (w.familiarBookId === 'seas' && w.familiarLevel > 0 && w.y >= this.waterY - 12 && w.vy >= 0) {
+        w.y = this.waterY - 12;
+        w.vy = 0;
+        w.grounded = true;
+        continue;
+      }
       if (w.y >= this.waterY - 6 && w.y < this.waterY) {
         const res = applyWaterCleanseAndShieldStrip(w);
         if (res.cleansedBleed) {
@@ -2610,7 +2653,7 @@ export class MatchEngine {
           continue;
         }
         applyWaterCleanseAndShieldStrip(w);
-        this.handleWaterDrown(w);
+        this.enterWater(w);
       }
     }
 
@@ -2623,12 +2666,13 @@ export class MatchEngine {
     for (const m of this.minions) {
       if (!m.alive) continue;
       this.stepEntityPhysics(m, m.flying && !m.entangled ? 0 : GRAVITY);
-      if (m.y >= this.waterY) {
-        if (m.waterWalk) {
+      if (m.y >= this.waterY - m.radius && m.vy >= 0) {
+        const owner = this.wizards.find(w => w.id === m.ownerId);
+        if (m.waterWalk || (owner?.familiarBookId === 'seas' && owner.familiarLevel > 0)) {
           m.y = roundFix(this.waterY - m.radius);
           m.vy = 0;
           m.grounded = true;
-        } else {
+        } else if (m.y >= this.waterY) {
           if (m.riderId) {
             const rider = this.wizards.find((w) => w.id === m.riderId);
             if (rider) this.dismountRider(rider);
@@ -2856,25 +2900,7 @@ export class MatchEngine {
           );
           if (hitTower) {
             if (p.fuseFrames > 0 && !p.bounceExplodes) {
-              const hw = hitTower.width / 2 + p.radius;
-              const hh = hitTower.height / 2 + p.radius;
-              const dx = p.x - hitTower.x;
-              const dy = p.y - hitTower.y;
-              const penX = hw - Math.abs(dx);
-              const penY = hh - Math.abs(dy);
-              const nx = penX < penY ? (dx >= 0 ? 1 : -1) : 0;
-              const ny = penX < penY ? 0 : dy >= 0 ? 1 : -1;
-              const refl = reflectVelocity(p.vx, p.vy, nx, ny, 0.58, 0.78);
-              if (nx) p.x = hitTower.x + nx * (hw + 0.1);
-              if (ny) p.y = hitTower.y + ny * (hh + 0.1);
-              p.vx = refl.vx;
-              p.vy = refl.vy;
-              if (!refl.stuck) {
-                p.bouncesLeft = Math.max(0, p.bouncesLeft - 1);
-              } else {
-                p.vx = 0;
-                p.vy = 0;
-              }
+              if (!reboundTower(p, hitTower)) p.bouncesLeft = Math.max(0, p.bouncesLeft - 1);
               break;
             }
             exploded = true;
@@ -2884,16 +2910,7 @@ export class MatchEngine {
           const hit = findUnitContact(p, this.wizards, this.minions);
           if (hit) {
             if (p.fuseFrames > 0 && !p.bounceExplodes) {
-              const d = Math.hypot(p.x - hit.x, p.y - hit.y) || 1;
-              const nx = (p.x - hit.x) / d;
-              const ny = (p.y - hit.y) / d;
-              const r = ('radius' in hit ? hit.radius : 16) + p.radius + 0.5;
-              p.x = roundFix(hit.x + nx * r);
-              p.y = roundFix(hit.y + ny * r);
-              const bounce = reflectVelocity(p.vx, p.vy, nx, ny);
-              p.vx = bounce.vx;
-              p.vy = bounce.vy;
-              if (Math.hypot(p.vx, p.vy) <= 2.8) p.stickyUnitId = hit.id;
+              reboundUnit(p, hit);
               break;
             }
             hitUnitId = hit.id;
@@ -2912,20 +2929,7 @@ export class MatchEngine {
             if (p.bouncesLeft > 0 || p.fuseFrames > 0) {
               const prevX = p.x;
               const prevY = p.y;
-              const normal = estimateTerrainNormal(
-                this.terrain.solidMask,
-                this.terrain.width,
-                this.terrain.height,
-                p.x,
-                p.y,
-                3
-              );
-              const refl = reflectVelocity(p.vx, p.vy, normal.nx, normal.ny, 0.58, 0.78);
-              p.x = roundFix(p.x + normal.nx * 2.5);
-              p.y = roundFix(p.y + normal.ny * 2.5);
-              p.vx = refl.vx;
-              p.vy = refl.vy;
-              if (!refl.stuck) {
+              if (!reboundTerrain(p, this.terrain)) {
                 p.bouncesLeft = Math.max(0, p.bouncesLeft - 1);
                 if (p.bounceDamageBonus) {
                   p.damage += p.bounceDamageBonus;
@@ -3007,7 +3011,11 @@ export class MatchEngine {
     if (this.phase === 'turn-transition') {
       this.transitionFrames -= 1;
       if (this.transitionFrames <= 0) {
-        this.beginNextTurn();
+        // Let knockback finish before enabling controls or starting the next timer.
+        // A bounded wait protects matches on moving platforms or unusually tall maps.
+        const airborne = this.wizards.some(w => w.alive && !w.grounded && !w.flying && !w.inWater &&
+          !w.mountedOnId && (Math.abs(w.vx) > 0.5 || Math.abs(w.vy) > 0.5));
+        if (!airborne || this.transitionFrames <= -180) this.beginNextTurn();
       }
     }
 
@@ -3072,7 +3080,7 @@ export class MatchEngine {
     let landedOnUnit = false;
     if (ent.vy >= 0) {
       for (const other of this.wizards) {
-        if (!other.alive || other.id === ent.id) continue;
+        if (!other.alive || other.inWater || other.id === ent.id) continue;
         if ('mountedOnId' in ent && ent.mountedOnId === other.id) continue;
         if (other.standingOnUnitId === ent.id || other.mountedOnId === ent.id) continue;
         const otherTop = other.y - 12;
@@ -4226,13 +4234,25 @@ export class MatchEngine {
     }
   }
 
-  private handleWaterDrown(wiz: WizardEntity): void {
-    if (!wiz.alive) return;
-    wiz.hp = 0;
-    wiz.alive = false;
+  private enterWater(wiz: WizardEntity): void {
+    if (!wiz.alive || wiz.inWater) return;
+    wiz.inWater = true;
+    wiz.y = this.waterY;
+    wiz.vx = wiz.vy = 0;
+    wiz.grounded = false;
+    wiz.standingOnUnitId = null;
+    wiz.flying = false;
+    wiz.flightExpiresAtTurnEnd = false;
+    if (wiz === this.getActiveWizard()) {
+      this.selectedUnitId = wiz.id;
+      this.selectedMinionAbilityId = null;
+      this.selectedSpellId = 'arcane-gate';
+      this.moveInput = { dx: 0, jump: 'none' };
+    }
     this.emitSound({ type: 'splash' });
     this.spawnBurst(wiz.x, this.waterY, '#38bdf8', 24);
-    this.spawnFloatingText(wiz.x, this.waterY - 24, 'Drowned!', '#38bdf8');
+    this.spawnWaterSplash(wiz.x, this.waterY, this.terrain.palette.liquidTop);
+    this.spawnFloatingText(wiz.x, this.waterY - 24, 'Arcane Gate needed', '#7dd3fc');
     const ms = this.terrain.mapStyle;
     const liquidName =
       ms === 'volcano' || ms === 'dark-fortress'
@@ -4242,8 +4262,8 @@ export class MatchEngine {
           : ms === 'space-nexus' || ms === 'cosmos-void' || ms === 'arcane-crystals' || ms === 'ghostly-halls'
             ? 'void'
             : 'water';
-    this.addLog(`${wiz.name} fell into the ${liquidName} depths!`, 'warn');
-    this.checkWinCondition();
+    this.addLog(`${wiz.name} fell into the ${liquidName} depths! Use Arcane Gate to return.`, 'warn');
+    this.emitSnapshot();
   }
 
   private handleWizardDeath(
@@ -4251,6 +4271,7 @@ export class MatchEngine {
     attackerId: string,
     element: ProjectileEntity['element']
   ): void {
+    wiz.inWater = false;
     // Underdark Soul Jar resurrection (unless Light damage)
     if (
       wiz.familiarBookId === 'underdark' &&
@@ -4290,7 +4311,7 @@ export class MatchEngine {
   }
 
   private endTurnImpl(): void {
-    if (this.phase === 'finished') return;
+    if (this.phase === 'finished' || this.phase === 'turn-transition') return;
     const endingWiz = this.getActiveWizard();
     if (endingWiz?.flightExpiresAtTurnEnd) {
       endingWiz.flying = false;
@@ -4438,11 +4459,11 @@ export class MatchEngine {
         }
       }
 
-      if (active.familiarBookId === 'overlight' && active.familiarLevel > 0) {
+      if (!active.inWater && active.familiarBookId === 'overlight' && active.familiarLevel > 0) {
         const gain = active.familiarLevel;
         active.shield = Math.min(50, active.shield + gain);
       }
-      if (active.shiningPowerActive) {
+      if (active.shiningPowerActive && !active.inWater) {
         const shineHeal = Math.min(active.maxHp - active.hp, 10);
         if (shineHeal > 0) {
           active.hp += shineHeal;
@@ -5328,7 +5349,7 @@ export class MatchEngine {
     }
     if (packet.type === 'MOVE_POS') {
       const w = this.wizards.find((x) => x.id === packet.wizardId);
-      if (w) {
+      if (w && !w.inWater) {
         w.x = packet.x;
         w.y = packet.y;
         w.vx = packet.vx;
@@ -5356,7 +5377,7 @@ export class MatchEngine {
       }
     } else if (packet.type === 'MOVE_MINION') {
       const m = this.minions.find((x) => x.id === packet.minionId && x.ownerId === packet.wizardId);
-      if (m) {
+      if (m && !this.wizards.find(w => w.id === packet.wizardId)?.inWater) {
         m.x = packet.x;
         m.y = packet.y;
         m.vx = packet.vx;
